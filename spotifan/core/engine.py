@@ -1,26 +1,23 @@
-"""SpotiFan gercek zamanli kontrol motoru: ses/Spotify -> DSP -> guvenlik -> fan PWM."""
+"""SpotiFan gercek zamanli kontrol motoru: Spotify/WASAPI -> DSP -> guvenlik -> laptop fan PWM."""
 
 from __future__ import annotations
 
 import atexit
 import logging
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from spotifan.audio.loopback import LoopbackAudioCapture
-from spotifan.audio.synth_preview import FanAcousticPreview
 from spotifan.config import AppConfig, FanSettings
 from spotifan.core.mapper import FanCalibration, FanNoteMapper, blade_pass_freq_hz
 from spotifan.core.melodies import BUILT_IN_MELODIES
 from spotifan.core.pitch import AudioAnalysis, PitchAnalyzer
 from spotifan.core.safety import SafetyStatus, ThermalSafetyGuard
 from spotifan.hardware.base import FanBackend, FanInfo, ThermalSnapshot
-from spotifan.hardware.linux_hwmon import LinuxHwmonBackend
-from spotifan.hardware.simulator import SimulatedFanBackend
-from spotifan.hardware.windows_lhm import WindowsLHMBackend
+from spotifan.hardware.laptop_info import LaptopDiagnostics, collect_laptop_diagnostics
+from spotifan.hardware.laptop_manager import LaptopFanManager
 from spotifan.spotify.web_api import SpotifyWebApiClient
 from spotifan.spotify.windows_media import TrackInfo, WindowsSpotifyBridge
 
@@ -29,14 +26,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class EngineTelemetry:
-    """GUI'nin ekranda gosterecegi anlik durum paketi."""
+    """Masaustu arayuzunun ekranda gosterecegi anlik durum paketi."""
 
     running: bool = False
     calibrating: bool = False
     calibration_progress: float = 0.0
-    backend_id: str = "simulator"
-    backend_name: str = "Simulasyon Modu"
+    backend_name: str = "Taranmadi"
     status_message: str = "Hazir"
+    probe_errors: List[str] = field(default_factory=list)
+    diagnostics: LaptopDiagnostics = field(default_factory=LaptopDiagnostics)
     track: TrackInfo = field(default_factory=TrackInfo)
     audio: AudioAnalysis = field(default_factory=AudioAnalysis)
     thermals: ThermalSnapshot = field(default_factory=ThermalSnapshot)
@@ -47,11 +45,15 @@ class EngineTelemetry:
 
 
 class SpotiFanEngine:
-    """Uygulamanin tum donanim, ses ve Spotify akisini yoneten ana motor."""
+    """Yalnizca gercek laptop donanim fanlarini yoneten kontrol motoru."""
 
-    def __init__(self, config: Optional[AppConfig] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[AppConfig] = None,
+        backend: Optional[FanBackend] = None,
+    ) -> None:
         self.config = config or AppConfig.load()
-        self.backend: FanBackend = SimulatedFanBackend()
+        self.backend: FanBackend = backend or LaptopFanManager(lhm_dll_path=self.config.lhm_dll_path)
         self.audio_capture = LoopbackAudioCapture()
         self.pitch_analyzer = PitchAnalyzer(sample_rate=self.audio_capture.sample_rate)
         self.mapper = FanNoteMapper(smoothing_alpha=self.config.smoothing_alpha)
@@ -62,7 +64,6 @@ class SpotiFanEngine:
         )
         self.windows_spotify = WindowsSpotifyBridge()
         self.web_spotify = SpotifyWebApiClient()
-        self.acoustic_preview = FanAcousticPreview()
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -74,89 +75,67 @@ class SpotiFanEngine:
         self._last_track_poll = 0.0
         self._telemetry = EngineTelemetry()
 
-        self.switch_backend(self.config.backend)
+        self.rescan_hardware()
         atexit.register(self.shutdown)
 
     # ------------------------------------------------------------------
-    # Backend yonetimi
+    # Gercek donanim tarama
     # ------------------------------------------------------------------
-    def switch_backend(self, requested: str) -> str:
-        """Istenen fan arka ucuna gecer; donanim hazir degilse guvenlice simulatore duser."""
+    def rescan_hardware(self) -> List[FanInfo]:
+        """Gercek laptop fanlarini (NBFC + LHM / hwmon) bastan tarar."""
         was_playing = self._playing
         if was_playing:
             self.stop_playing()
 
+        diagnostics = collect_laptop_diagnostics(self.config.lhm_dll_path)
+        probe_errors: List[str] = []
+
         try:
-            self.backend.close()
-        except Exception:
-            pass
+            self.backend.connect()
+        except Exception as exc:
+            probe_errors.append(str(exc))
 
-        msg = ""
-        chosen: FanBackend
+        if isinstance(self.backend, LaptopFanManager):
+            probe_errors.extend(self.backend.probe_errors)
 
-        if requested == "simulator":
-            chosen = SimulatedFanBackend()
-            chosen.connect()
-            msg = "Simulasyon modu aktif (guvenli sanal fanlar)."
-        elif requested == "windows_lhm" or (requested == "auto" and sys.platform == "win32"):
-            lhm = WindowsLHMBackend(dll_path=self.config.lhm_dll_path)
-            try:
-                lhm.connect()
-                fans = lhm.list_fans()
-                if not fans:
-                    raise RuntimeError("Kontrol edilebilir PWM fan kanali bulunamadi.")
-                chosen = lhm
-                msg = f"Windows donanim fanlari baglandi ({len(fans)} fan)."
-            except Exception as exc:
-                logger.warning("WindowsLHMBackend baslatilamadi, simulatore geciliyor: %s", exc)
-                chosen = SimulatedFanBackend()
-                chosen.connect()
-                msg = f"Simulasyona gecildi: {exc}"
-        elif requested == "linux_hwmon" or (requested == "auto" and sys.platform.startswith("linux")):
-            hw = LinuxHwmonBackend()
-            try:
-                hw.connect()
-                fans = hw.list_fans()
-                if not fans:
-                    raise RuntimeError("Linux hwmon PWM fani bulunamadi.")
-                chosen = hw
-                msg = f"Linux hwmon fanlari baglandi ({len(fans)} fan)."
-            except Exception as exc:
-                logger.warning("LinuxHwmonBackend baslatilamadi, simulatore geciliyor: %s", exc)
-                chosen = SimulatedFanBackend()
-                chosen.connect()
-                msg = f"Simulasyona gecildi: {exc}"
+        fans = self.backend.list_fans()
+        thermals = self.backend.read_thermals()
+        self._ensure_fan_configs(fans)
+
+        if fans:
+            status = f"{len(fans)} gercek fan algilandi ({self.backend.display_name})."
         else:
-            chosen = SimulatedFanBackend()
-            chosen.connect()
-            msg = "Simulasyon modu aktif."
-
-        self.backend = chosen
-        self.config.backend = chosen.backend_id
-        self._ensure_fan_configs()
+            status = "Kontrol edilebilir gercek laptop fani bulunamadi."
 
         with self._lock:
-            self._telemetry.backend_id = chosen.backend_id
-            self._telemetry.backend_name = chosen.display_name
-            self._telemetry.status_message = msg
-            self._telemetry.fans = chosen.list_fans()
-            self._telemetry.thermals = chosen.read_thermals()
+            self._telemetry.diagnostics = diagnostics
+            self._telemetry.backend_name = self.backend.display_name
+            self._telemetry.probe_errors = probe_errors
+            self._telemetry.fans = fans
+            self._telemetry.thermals = thermals
+            self._telemetry.status_message = status
 
-        if was_playing:
+        if was_playing and fans:
             self.start_playing()
-        return msg
+        return fans
 
-    def _ensure_fan_configs(self) -> None:
+    def _ensure_fan_configs(self, fans: List[FanInfo]) -> None:
         roles = ("melody", "bass", "treble")
-        for idx, fan in enumerate(self.backend.list_fans()):
+        for idx, fan in enumerate(fans):
             self.config.get_fan_settings(fan.fan_id, default_role=roles[idx % len(roles)])
 
     # ------------------------------------------------------------------
     # Calma dongusu
     # ------------------------------------------------------------------
-    def start_playing(self) -> None:
+    def start_playing(self) -> bool:
         if self._playing:
-            return
+            return True
+
+        fans = self.backend.list_fans()
+        if not fans:
+            self._set_status("Baslatilamadi: once gercek bir laptop fani algilanmali.")
+            return False
+
         self._playing = True
         self._melody_start_ts = time.monotonic()
         self.mapper.reset()
@@ -166,22 +145,19 @@ class SpotiFanEngine:
             ok = self.audio_capture.start()
             if ok:
                 self.pitch_analyzer.sample_rate = self.audio_capture.sample_rate
-                self._set_status(f"Canli ses dinleniyor: {self.audio_capture.device_name}")
+                self._set_status(f"Ses yakalaniyor: {self.audio_capture.device_name}")
             else:
                 self._set_status(
-                    self.audio_capture.last_error
-                    or "Canli ses yakalanamadi; Test Melodisi modunu deneyebilirsiniz."
+                    self.audio_capture.last_error or "WASAPI loopback baslatilamadi."
                 )
         else:
             melody = BUILT_IN_MELODIES.get(self.config.test_melody_name)
             title = melody.title if melody else self.config.test_melody_name
-            self._set_status(f"Test melodisi caliniyor: {title}")
-
-        if self.config.audio_preview_enabled:
-            self.acoustic_preview.start()
+            self._set_status(f"Test melodisi: {title}")
 
         self._worker_thread = threading.Thread(target=self._run_loop, name="SpotiFanLoop", daemon=True)
         self._worker_thread.start()
+        return True
 
     def stop_playing(self) -> None:
         self._playing = False
@@ -190,17 +166,16 @@ class SpotiFanEngine:
             self._worker_thread.join(timeout=1.5)
         self._worker_thread = None
         self.audio_capture.stop()
-        self.acoustic_preview.stop()
         self.backend.restore_all_auto()
         with self._lock:
             self._telemetry.running = False
-            self._telemetry.status_message = "Durduruldu — fanlar otomatik moda alindi."
+            self._telemetry.status_message = "Durduruldu. Fanlar otomatik BIOS/EC kontrolune alindi."
 
     def emergency_restore_auto(self) -> None:
-        """Acil durum butonu: hemen durdurur ve tum fanlari BIOS/otomatik moda alir."""
+        """Hemen durdurur ve tum laptop fanlarini otomatik EC/BIOS kontrolune geri verir."""
         self.stop_playing()
         self.backend.restore_all_auto()
-        self._set_status("ACIL GERI YUKLEME: Tum fanlar otomatik kontrole donduruldu.")
+        self._set_status("Tum fanlar otomatik EC/BIOS kontrolune geri alindi.")
 
     def set_play_mode(self, mode: str) -> None:
         self.config.play_mode = mode
@@ -215,16 +190,9 @@ class SpotiFanEngine:
                     ok = self.audio_capture.start()
                     if ok:
                         self.pitch_analyzer.sample_rate = self.audio_capture.sample_rate
-                        self._set_status(f"Canli ses dinleniyor: {self.audio_capture.device_name}")
+                        self._set_status(f"Ses yakalaniyor: {self.audio_capture.device_name}")
                     else:
                         self._set_status(self.audio_capture.last_error or "Ses yakalanamadi.")
-
-    def set_audio_preview(self, enabled: bool) -> None:
-        self.config.audio_preview_enabled = enabled
-        if enabled and self._playing:
-            self.acoustic_preview.start()
-        else:
-            self.acoustic_preview.stop()
 
     # ------------------------------------------------------------------
     # Spotify kontrolleri
@@ -246,7 +214,7 @@ class SpotiFanEngine:
             melody = BUILT_IN_MELODIES.get(self.config.test_melody_name)
             return TrackInfo(
                 title=melody.title if melody else "Test Melodisi",
-                artist="SpotiFan Dahili",
+                artist="Dahili Test",
                 is_playing=self._playing,
                 source="test_melody",
             )
@@ -256,11 +224,15 @@ class SpotiFanEngine:
         return self.windows_spotify.get_current_track()
 
     # ------------------------------------------------------------------
-    # Otomatik fan kalibrasyonu
+    # Gercek fan kalibrasyonu
     # ------------------------------------------------------------------
     def start_calibration(self) -> None:
-        """Tum aktif fanlari %30 -> %100 arasi tarayarak PWM-RPM egrisi cikarir."""
+        """Algilanan gercek fanlari %30 -> %100 arasi tarayarak PWM-RPM egrisi cikarir."""
         if self._calibrating:
+            return
+        fans = self.backend.list_fans()
+        if not fans:
+            self._set_status("Kalibrasyon icin gercek fan bulunamadi.")
             return
         self.stop_playing()
         self._calibrating = True
@@ -269,11 +241,11 @@ class SpotiFanEngine:
 
     def _calibrate_worker(self) -> None:
         steps = [30.0, 45.0, 60.0, 75.0, 90.0, 100.0]
-        settle_sec = 0.35 if self.backend.backend_id == "simulator" else 1.8
+        settle_sec = 2.0
         try:
             fans = self.backend.list_fans()
             recorded: Dict[str, List[List[float]]] = {f.fan_id: [] for f in fans}
-            self._set_status("Fan kalibrasyonu basladi (%30 -> %100 taraniyor)...")
+            self._set_status("Kalibrasyon suruyor (%30 -> %100)...")
 
             for idx, pwm in enumerate(steps):
                 for fan in fans:
@@ -307,7 +279,6 @@ class SpotiFanEngine:
     # Ana gercek zamanli adim
     # ------------------------------------------------------------------
     def step_once(self, now: Optional[float] = None) -> EngineTelemetry:
-        """Kontrol dongusunun tek bir adimini calistirir (test edilebilir)."""
         now = time.monotonic() if now is None else now
         self.mapper.smoothing_alpha = self.config.smoothing_alpha
         self.safety.update_thresholds(
@@ -316,12 +287,10 @@ class SpotiFanEngine:
             cooldown_temp_c=self.config.cooldown_temp_c,
         )
 
-        # 1) Termal guvenlik kontrolu
         thermals = self.backend.read_thermals()
         safety_status = self.safety.evaluate(thermals)
         fans = self.backend.list_fans()
 
-        # 2) Spotify bilgisini saniyede bir yenile
         if now - self._last_track_poll >= 1.0:
             track = self._poll_track()
             self._last_track_poll = now
@@ -329,7 +298,6 @@ class SpotiFanEngine:
             with self._lock:
                 track = self._telemetry.track
 
-        # 3) Ses / Melodi analizi
         if self.config.play_mode == "test_melody":
             melody = BUILT_IN_MELODIES.get(
                 self.config.test_melody_name,
@@ -355,7 +323,6 @@ class SpotiFanEngine:
             else:
                 analysis = AudioAnalysis()
 
-        # 4) Her fan icin hedef PWM hesapla ve uygula
         targets_pwm: Dict[str, float] = {}
         blade_freqs: Dict[str, float] = {}
 
@@ -381,16 +348,6 @@ class SpotiFanEngine:
                 self.backend.set_fan_pwm(fan.fan_id, pwm)
                 targets_pwm[fan.fan_id] = pwm
 
-        # 5) Simulasyon akustik onizlemesini guncelle
-        if self.config.audio_preview_enabled and fans:
-            lead = fans[0]
-            lead_cfg = self.config.get_fan_settings(lead.fan_id)
-            self.acoustic_preview.set_fan_state(
-                rpm=lead.current_rpm,
-                blade_count=lead_cfg.blade_count,
-                active=self._playing,
-            )
-
         with self._lock:
             self._telemetry.running = self._playing
             self._telemetry.track = track
@@ -400,21 +357,7 @@ class SpotiFanEngine:
             self._telemetry.fans = fans
             self._telemetry.fan_targets_pwm = targets_pwm
             self._telemetry.fan_blade_freqs = blade_freqs
-            return EngineTelemetry(
-                running=self._telemetry.running,
-                calibrating=self._telemetry.calibrating,
-                calibration_progress=self._telemetry.calibration_progress,
-                backend_id=self._telemetry.backend_id,
-                backend_name=self._telemetry.backend_name,
-                status_message=self._telemetry.status_message,
-                track=self._telemetry.track,
-                audio=self._telemetry.audio,
-                thermals=self._telemetry.thermals,
-                safety=self._telemetry.safety,
-                fans=list(self._telemetry.fans),
-                fan_targets_pwm=dict(self._telemetry.fan_targets_pwm),
-                fan_blade_freqs=dict(self._telemetry.fan_blade_freqs),
-            )
+            return self._snapshot_locked()
 
     def _compute_fan_pwm(
         self,
@@ -445,7 +388,6 @@ class SpotiFanEngine:
                 max_pwm=fcfg.max_pwm,
             )
 
-        # harmony (coklu fan): role gore farkli kanallar
         role = fcfg.role
         if role == "bass":
             return self.mapper.map_energy_to_pwm(
@@ -463,7 +405,6 @@ class SpotiFanEngine:
                 min_pwm=fcfg.min_pwm,
                 max_pwm=fcfg.max_pwm,
             )
-        # varsayilan: melody
         _, pwm = self.mapper.map_pitch_to_pwm(
             fan_id=fan.fan_id,
             pitch_hz=analysis.pitch_hz,
@@ -486,10 +427,26 @@ class SpotiFanEngine:
             sleep_for = max(0.005, period - elapsed)
             self._stop_event.wait(timeout=sleep_for)
 
+    def _snapshot_locked(self) -> EngineTelemetry:
+        return EngineTelemetry(
+            running=self._telemetry.running,
+            calibrating=self._telemetry.calibrating,
+            calibration_progress=self._telemetry.calibration_progress,
+            backend_name=self._telemetry.backend_name,
+            status_message=self._telemetry.status_message,
+            probe_errors=list(self._telemetry.probe_errors),
+            diagnostics=self._telemetry.diagnostics,
+            track=self._telemetry.track,
+            audio=self._telemetry.audio,
+            thermals=self._telemetry.thermals,
+            safety=self._telemetry.safety,
+            fans=list(self._telemetry.fans),
+            fan_targets_pwm=dict(self._telemetry.fan_targets_pwm),
+            fan_blade_freqs=dict(self._telemetry.fan_blade_freqs),
+        )
+
     def get_telemetry(self) -> EngineTelemetry:
-        """GUI'nin periyodik olarak okudugu guvenli anlik durum kopyasi."""
         if not self._playing and not self._calibrating:
-            # Dururken bile sicaklik ve fan RPM'lerini taze tut
             thermals = self.backend.read_thermals()
             fans = self.backend.list_fans()
             safety = self.safety.evaluate(thermals)
@@ -503,21 +460,7 @@ class SpotiFanEngine:
                     self._last_track_poll = time.monotonic()
 
         with self._lock:
-            return EngineTelemetry(
-                running=self._telemetry.running,
-                calibrating=self._telemetry.calibrating,
-                calibration_progress=self._telemetry.calibration_progress,
-                backend_id=self._telemetry.backend_id,
-                backend_name=self._telemetry.backend_name,
-                status_message=self._telemetry.status_message,
-                track=self._telemetry.track,
-                audio=self._telemetry.audio,
-                thermals=self._telemetry.thermals,
-                safety=self._telemetry.safety,
-                fans=list(self._telemetry.fans),
-                fan_targets_pwm=dict(self._telemetry.fan_targets_pwm),
-                fan_blade_freqs=dict(self._telemetry.fan_blade_freqs),
-            )
+            return self._snapshot_locked()
 
     def _set_status(self, message: str) -> None:
         with self._lock:

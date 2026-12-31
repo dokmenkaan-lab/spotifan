@@ -121,8 +121,8 @@ class WindowsLHMBackend(FanBackend):
                     hardware_name=hw_name,
                     current_rpm=rpm_val,
                     current_pwm=pwm_val,
-                    min_rpm=700.0,
-                    max_rpm=2600.0,
+                    min_rpm=1800.0,
+                    max_rpm=5200.0,
                     controllable=True,
                 )
 

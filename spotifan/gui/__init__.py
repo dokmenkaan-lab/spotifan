@@ -1,1 +1,1 @@
-"""SpotiFan yerel masaustu arayuzu (CustomTkinter)."""
+"""SpotiFan yerel Windows masaustu arayuzu (tkinter/ttk)."""

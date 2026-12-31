@@ -1,756 +1,786 @@
-"""SpotiFan yerel Windows masaustu uygulamasi (CustomTkinter — web sitesi degildir)."""
+"""SpotiFan — Sade, yerel Windows donanim araci arayuzu (tkinter/ttk).
+
+Web sitesi degildir. Sanal fan icermez; yalnizca gercek laptop fanlarini gosterir ve yonetir.
+"""
 
 from __future__ import annotations
 
-import math
+import subprocess
 import sys
+import threading
 import tkinter as tk
-from typing import Dict, Optional
-
-import customtkinter as ctk
+from pathlib import Path
+from tkinter import ttk
+from typing import Dict, List, Optional
 
 from spotifan import __app_name__, __version__
 from spotifan.core.engine import EngineTelemetry, SpotiFanEngine
 from spotifan.core.melodies import BUILT_IN_MELODIES
 from spotifan.hardware.base import FanInfo
-from spotifan.hardware.windows_lhm import is_windows_admin
 
 
-# Renk paleti (Spotify koyu masaustu temasi)
-BG_MAIN = "#121212"
-BG_CARD = "#1A1A1A"
-BG_ELEVATED = "#242424"
-ACCENT_GREEN = "#1DB954"
-ACCENT_GREEN_HOVER = "#1ED760"
-ACCENT_AMBER = "#F59E0B"
-ACCENT_RED = "#E53935"
-ACCENT_RED_HOVER = "#FF5252"
-TEXT_PRIMARY = "#FFFFFF"
-TEXT_MUTED = "#A7A7A7"
+# Klasik koyu Windows araci renk paleti (VS Code / Task Manager / FanControl tarzi)
+BG_WIN = "#1E1E1E"
+BG_PANEL = "#252526"
+BG_INPUT = "#2D2D30"
+BORDER = "#3C3C3C"
+FG_TEXT = "#D4D4D4"
+FG_MUTED = "#8C8C8C"
+ACCENT = "#0078D4"
+ACCENT_ACTIVE = "#106EBE"
+WARN_AMBER = "#D97706"
+DANGER_RED = "#C53030"
+OK_GREEN = "#2E8B57"
 
-MODE_LABELS = {
-    "Melodi (Spotify)": "melody",
-    "Ritim / Bas": "rhythm",
-    "Coklu Fan Armoni": "harmony",
-    "Test Melodisi": "test_melody",
-}
-MODE_VALUES_TO_LABELS = {v: k for k, v in MODE_LABELS.items()}
+FONT_UI = ("Segoe UI", 9) if sys.platform == "win32" else ("DejaVu Sans", 9)
+FONT_UI_BOLD = ("Segoe UI", 9, "bold") if sys.platform == "win32" else ("DejaVu Sans", 9, "bold")
+FONT_MONO = ("Consolas", 10) if sys.platform == "win32" else ("DejaVu Sans Mono", 10)
+FONT_MONO_LG = ("Consolas", 14, "bold") if sys.platform == "win32" else ("DejaVu Sans Mono", 14, "bold")
 
-ROLE_LABELS = {"Melodi": "melody", "Bas": "bass", "Tiz": "treble"}
-ROLE_VALUES_TO_LABELS = {v: k for k, v in ROLE_LABELS.items()}
-
-
-class FanSpinnerCanvas(tk.Canvas):
-    """Fan RPM hizina gore gercek zamanli donen kanat animasyonu."""
-
-    def __init__(self, master, size: int = 56, blade_count: int = 7) -> None:
-        super().__init__(
-            master,
-            width=size,
-            height=size,
-            bg=BG_ELEVATED,
-            highlightthickness=0,
-            bd=0,
-        )
-        self.size = size
-        self.blade_count = blade_count
-        self.angle = 0.0
-        self._draw(rpm=0.0, active=False)
-
-    def update_spin(self, rpm: float, blade_count: int, active: bool) -> None:
-        self.blade_count = max(3, blade_count)
-        # Gorsel donus hizi (RPM'e orantili ama gozle secilebilir)
-        step = max(2.0, min(38.0, (rpm / 90.0))) if rpm > 50 else 0.0
-        self.angle = (self.angle + step) % 360.0
-        self._draw(rpm=rpm, active=active)
-
-    def _draw(self, rpm: float, active: bool) -> None:
-        self.delete("all")
-        cx = cy = self.size / 2.0
-        r_outer = (self.size / 2.0) - 4.0
-        r_hub = self.size * 0.16
-
-        ring_color = ACCENT_GREEN if active else "#3A3A3A"
-        blade_color = "#D1FAE5" if active else "#6B7280"
-
-        self.create_oval(
-            cx - r_outer,
-            cy - r_outer,
-            cx + r_outer,
-            cy + r_outer,
-            outline=ring_color,
-            width=2,
-        )
-
-        for i in range(self.blade_count):
-            a_deg = self.angle + (360.0 / self.blade_count) * i
-            a1 = math.radians(a_deg)
-            a2 = math.radians(a_deg + (180.0 / self.blade_count))
-            x1 = cx + r_hub * math.cos(a1)
-            y1 = cy + r_hub * math.sin(a1)
-            x2 = cx + (r_outer - 3) * math.cos(a1 + 0.18)
-            y2 = cy + (r_outer - 3) * math.sin(a1 + 0.18)
-            x3 = cx + (r_outer - 5) * math.cos(a2)
-            y3 = cy + (r_outer - 5) * math.sin(a2)
-            self.create_polygon(x1, y1, x2, y2, x3, y3, fill=blade_color, outline="")
-
-        self.create_oval(
-            cx - r_hub,
-            cy - r_hub,
-            cx + r_hub,
-            cy + r_hub,
-            fill=ring_color,
-            outline=BG_ELEVATED,
-            width=1,
-        )
+MODE_OPTIONS = (
+    ("Melodi", "melody"),
+    ("Ritim", "rhythm"),
+    ("Coklu", "harmony"),
+    ("Test", "test_melody"),
+)
+ROLE_MAP = {"Melodi": "melody", "Bas": "bass", "Tiz": "treble"}
+ROLE_REV = {v: k for k, v in ROLE_MAP.items()}
 
 
-class FanCard(ctk.CTkFrame):
-    """Tek bir fan kanalini gosteren ve ayarlayan kart bileseni."""
+class FanRowWidget(tk.Frame):
+    """Tek bir gercek laptop fanini tablo satiri gibi gosterir."""
 
-    def __init__(self, master, fan: FanInfo, engine: SpotiFanEngine) -> None:
-        super().__init__(master, fg_color=BG_ELEVATED, corner_radius=12)
+    def __init__(self, master: tk.Widget, fan: FanInfo, engine: SpotiFanEngine) -> None:
+        super().__init__(master, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
         self.fan_id = fan.fan_id
         self.engine = engine
         fcfg = engine.config.get_fan_settings(fan.fan_id)
 
-        self.grid_columnconfigure(1, weight=1)
-
-        # Sol: Donen fan animasyonu
-        self.spinner = FanSpinnerCanvas(self, size=56, blade_count=fcfg.blade_count)
-        self.spinner.grid(row=0, column=0, rowspan=2, padx=(12, 10), pady=10)
-
-        # Ust satir: Fan adi + aktif checkbox
-        top_row = ctk.CTkFrame(self, fg_color="transparent")
-        top_row.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=(8, 2))
-        top_row.grid_columnconfigure(0, weight=1)
-
-        self.name_label = ctk.CTkLabel(
-            top_row,
-            text=fan.name,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=TEXT_PRIMARY,
-            anchor="w",
-        )
-        self.name_label.grid(row=0, column=0, sticky="w")
+        self.columnconfigure(1, weight=1)
 
         self.enabled_var = tk.BooleanVar(value=fcfg.enabled)
-        self.enable_chk = ctk.CTkCheckBox(
-            top_row,
-            text="Aktif",
-            variable=self.enabled_var,
-            width=60,
-            checkbox_width=18,
-            checkbox_height=18,
-            fg_color=ACCENT_GREEN,
-            hover_color=ACCENT_GREEN_HOVER,
-            command=self._on_change,
-        )
-        self.enable_chk.grid(row=0, column=1, sticky="e")
+        chk = ttk.Checkbutton(self, variable=self.enabled_var, command=self._apply)
+        chk.grid(row=0, column=0, padx=(8, 4), pady=6, sticky="w")
 
-        # Orta satir: RPM / PWM / Frekans + ilerleme cubugu
-        mid_row = ctk.CTkFrame(self, fg_color="transparent")
-        mid_row.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(0, 6))
-        mid_row.grid_columnconfigure(0, weight=1)
-
-        self.stats_label = ctk.CTkLabel(
-            mid_row,
-            text="0 RPM  •  PWM 0%  •  0 Hz",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_MUTED,
+        self.name_lbl = tk.Label(
+            self,
+            text=fan.name,
+            bg=BG_PANEL,
+            fg=FG_TEXT,
+            font=FONT_UI_BOLD,
             anchor="w",
         )
-        self.stats_label.grid(row=0, column=0, sticky="w")
+        self.name_lbl.grid(row=0, column=1, padx=4, pady=6, sticky="ew")
 
-        self.pwm_bar = ctk.CTkProgressBar(
-            mid_row,
-            height=8,
-            progress_color=ACCENT_GREEN,
-            fg_color="#333333",
+        self.rpm_lbl = tk.Label(
+            self,
+            text="   0 RPM",
+            bg=BG_PANEL,
+            fg=FG_TEXT,
+            font=FONT_MONO,
+            width=9,
+            anchor="e",
         )
-        self.pwm_bar.set(0.0)
-        self.pwm_bar.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.rpm_lbl.grid(row=0, column=2, padx=6, pady=6)
 
-        # Alt satir: Rol, kanat sayisi ve Min/Max PWM ayarlari
-        ctrl_row = ctk.CTkFrame(self, fg_color="transparent")
-        ctrl_row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
+        self.pwm_lbl = tk.Label(
+            self,
+            text="  0%",
+            bg=BG_PANEL,
+            fg=FG_MUTED,
+            font=FONT_MONO,
+            width=5,
+            anchor="e",
+        )
+        self.pwm_lbl.grid(row=0, column=3, padx=(2, 4), pady=6)
 
-        ctk.CTkLabel(ctrl_row, text="Rol:", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED).pack(
-            side="left", padx=(0, 4)
+        self.pwm_bar = ttk.Progressbar(
+            self,
+            orient="horizontal",
+            length=86,
+            mode="determinate",
+            maximum=100,
+            style="Util.Horizontal.TProgressbar",
         )
-        self.role_menu = ctk.CTkOptionMenu(
-            ctrl_row,
-            values=list(ROLE_LABELS.keys()),
-            width=86,
-            height=24,
-            fg_color="#2E2E2E",
-            button_color="#3A3A3A",
-            command=lambda _: self._on_change(),
-        )
-        self.role_menu.set(ROLE_VALUES_TO_LABELS.get(fcfg.role, "Melodi"))
-        self.role_menu.pack(side="left", padx=(0, 10))
+        self.pwm_bar.grid(row=0, column=4, padx=(0, 8), pady=6)
 
-        ctk.CTkLabel(ctrl_row, text="Kanat:", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED).pack(
-            side="left", padx=(0, 4)
+        self.role_var = tk.StringVar(value=ROLE_REV.get(fcfg.role, "Melodi"))
+        role_cb = ttk.Combobox(
+            self,
+            textvariable=self.role_var,
+            values=list(ROLE_MAP.keys()),
+            state="readonly",
+            width=7,
         )
-        self.blade_menu = ctk.CTkOptionMenu(
-            ctrl_row,
-            values=["5", "7", "9", "11"],
-            width=62,
-            height=24,
-            fg_color="#2E2E2E",
-            button_color="#3A3A3A",
-            command=lambda _: self._on_change(),
-        )
-        self.blade_menu.set(str(fcfg.blade_count))
-        self.blade_menu.pack(side="left", padx=(0, 10))
+        role_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply())
+        role_cb.grid(row=0, column=5, padx=4, pady=6)
 
-        self.min_label = ctk.CTkLabel(
-            ctrl_row,
-            text=f"Min %{int(fcfg.min_pwm)}",
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_MUTED,
-        )
-        self.min_label.pack(side="left", padx=(0, 4))
-
-        self.min_slider = ctk.CTkSlider(
-            ctrl_row,
+        self.min_var = tk.StringVar(value=str(int(fcfg.min_pwm)))
+        min_sp = tk.Spinbox(
+            self,
             from_=15,
-            to=60,
-            number_of_steps=45,
-            width=90,
-            progress_color=ACCENT_GREEN,
-            command=self._on_slider_change,
+            to=70,
+            increment=5,
+            width=4,
+            textvariable=self.min_var,
+            command=self._apply,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            buttonbackground=BG_PANEL,
+            insertbackground=FG_TEXT,
+            relief="flat",
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            font=FONT_MONO,
         )
-        self.min_slider.set(fcfg.min_pwm)
-        self.min_slider.pack(side="left", padx=(0, 10))
+        min_sp.bind("<FocusOut>", lambda _e: self._apply())
+        min_sp.bind("<Return>", lambda _e: self._apply())
+        min_sp.grid(row=0, column=6, padx=4, pady=6)
 
-        self.max_label = ctk.CTkLabel(
-            ctrl_row,
-            text=f"Max %{int(fcfg.max_pwm)}",
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_MUTED,
-        )
-        self.max_label.pack(side="left", padx=(0, 4))
-
-        self.max_slider = ctk.CTkSlider(
-            ctrl_row,
+        self.max_var = tk.StringVar(value=str(int(fcfg.max_pwm)))
+        max_sp = tk.Spinbox(
+            self,
             from_=50,
             to=100,
-            number_of_steps=50,
-            width=90,
-            progress_color=ACCENT_GREEN,
-            command=self._on_slider_change,
+            increment=5,
+            width=4,
+            textvariable=self.max_var,
+            command=self._apply,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            buttonbackground=BG_PANEL,
+            insertbackground=FG_TEXT,
+            relief="flat",
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            font=FONT_MONO,
         )
-        self.max_slider.set(fcfg.max_pwm)
-        self.max_slider.pack(side="left")
+        max_sp.bind("<FocusOut>", lambda _e: self._apply())
+        max_sp.bind("<Return>", lambda _e: self._apply())
+        max_sp.grid(row=0, column=7, padx=(4, 8), pady=6)
 
-    def _on_slider_change(self, _value: float) -> None:
-        self._on_change()
-
-    def _on_change(self) -> None:
+    def _apply(self) -> None:
         fcfg = self.engine.config.get_fan_settings(self.fan_id)
         fcfg.enabled = bool(self.enabled_var.get())
-        fcfg.role = ROLE_LABELS.get(self.role_menu.get(), "melody")
-        fcfg.blade_count = int(self.blade_menu.get())
-        min_v = float(self.min_slider.get())
-        max_v = float(self.max_slider.get())
+        fcfg.role = ROLE_MAP.get(self.role_var.get(), "melody")
+        try:
+            min_v = max(15.0, min(80.0, float(self.min_var.get())))
+        except ValueError:
+            min_v = fcfg.min_pwm
+        try:
+            max_v = max(40.0, min(100.0, float(self.max_var.get())))
+        except ValueError:
+            max_v = fcfg.max_pwm
         if min_v > max_v - 10:
             min_v = max(15.0, max_v - 10.0)
-            self.min_slider.set(min_v)
-        fcfg.min_pwm = round(min_v, 1)
-        fcfg.max_pwm = round(max_v, 1)
-        self.min_label.configure(text=f"Min %{int(fcfg.min_pwm)}")
-        self.max_label.configure(text=f"Max %{int(fcfg.max_pwm)}")
+            self.min_var.set(str(int(min_v)))
+        fcfg.min_pwm = min_v
+        fcfg.max_pwm = max_v
 
-    def refresh(self, fan: FanInfo, blade_hz: float, running: bool) -> None:
-        fcfg = self.engine.config.get_fan_settings(self.fan_id)
-        self.stats_label.configure(
-            text=f"{fan.current_rpm:.0f} RPM   •   PWM %{fan.current_pwm:.0f}   •   Kanat Tonu: {blade_hz:.1f} Hz"
-        )
-        self.pwm_bar.set(max(0.0, min(1.0, fan.current_pwm / 100.0)))
-        self.spinner.update_spin(
-            rpm=fan.current_rpm,
-            blade_count=fcfg.blade_count,
-            active=running and fcfg.enabled,
-        )
+    def refresh(self, fan: FanInfo) -> None:
+        self.rpm_lbl.configure(text=f"{fan.current_rpm:4.0f} RPM")
+        self.pwm_lbl.configure(text=f"{fan.current_pwm:3.0f}%")
+        self.pwm_bar["value"] = max(0.0, min(100.0, fan.current_pwm))
 
 
-class SpotiFanApp(ctk.CTk):
-    """SpotiFan ana masaustu penceresi."""
+class SpotiFanApp(tk.Tk):
+    """SpotiFan sade Windows donanim araci penceresi."""
 
     def __init__(self, engine: Optional[SpotiFanEngine] = None) -> None:
         super().__init__()
-        ctk.set_appearance_mode("dark")
-        ctk.set_default_color_theme("green")
-
         self.engine = engine or SpotiFanEngine()
-        self.fan_cards: Dict[str, FanCard] = {}
+        self.fan_rows: Dict[str, FanRowWidget] = {}
+        self._diag_frame: Optional[tk.Frame] = None
+        self._downloading_dll = False
 
-        self.title(f"{__app_name__} v{__version__} — Bilgisayar Fanlari ile Spotify Cal")
-        self.geometry("940x760")
-        self.minsize(820, 660)
-        self.configure(fg_color=BG_MAIN)
+        self.title(f"{__app_name__} {__version__}")
+        self.geometry("700x520")
+        self.minsize(640, 460)
+        self.configure(bg=BG_WIN)
 
+        self._configure_styles()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._schedule_refresh()
 
-    # ------------------------------------------------------------------
-    # Arayuz olusturma
-    # ------------------------------------------------------------------
+    def _configure_styles(self) -> None:
+        style = ttk.Style(self)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+
+        style.configure(".", background=BG_WIN, foreground=FG_TEXT, font=FONT_UI)
+        style.configure("TFrame", background=BG_WIN)
+        style.configure("Panel.TFrame", background=BG_PANEL)
+        style.configure("TLabel", background=BG_WIN, foreground=FG_TEXT, font=FONT_UI)
+        style.configure("Panel.TLabel", background=BG_PANEL, foreground=FG_TEXT, font=FONT_UI)
+        style.configure("Muted.TLabel", background=BG_PANEL, foreground=FG_MUTED, font=FONT_UI)
+
+        style.configure(
+            "TButton",
+            background=BG_INPUT,
+            foreground=FG_TEXT,
+            bordercolor=BORDER,
+            lightcolor=BG_INPUT,
+            darkcolor=BG_INPUT,
+            padding=(10, 4),
+            relief="solid",
+        )
+        style.map(
+            "TButton",
+            background=[("active", "#3A3A3D"), ("disabled", "#252526")],
+            foreground=[("disabled", "#666666")],
+        )
+
+        style.configure(
+            "Primary.TButton",
+            background=ACCENT,
+            foreground="#FFFFFF",
+            bordercolor=ACCENT,
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+            padding=(14, 4),
+            font=FONT_UI_BOLD,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", ACCENT_ACTIVE), ("disabled", "#2B3E50")],
+            foreground=[("disabled", "#8A9AA9")],
+        )
+
+        style.configure(
+            "Danger.TButton",
+            background=DANGER_RED,
+            foreground="#FFFFFF",
+            bordercolor=DANGER_RED,
+            lightcolor=DANGER_RED,
+            darkcolor=DANGER_RED,
+            padding=(12, 4),
+            font=FONT_UI_BOLD,
+        )
+        style.map("Danger.TButton", background=[("active", "#A62626")])
+
+        style.configure(
+            "TRadiobutton",
+            background=BG_PANEL,
+            foreground=FG_TEXT,
+            indicatorcolor=BG_INPUT,
+            font=FONT_UI,
+        )
+        style.map(
+            "TRadiobutton",
+            background=[("active", BG_PANEL)],
+            indicatorcolor=[("selected", ACCENT)],
+        )
+
+        style.configure(
+            "TCheckbutton",
+            background=BG_PANEL,
+            foreground=FG_TEXT,
+            indicatorcolor=BG_INPUT,
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", BG_PANEL)],
+            indicatorcolor=[("selected", ACCENT)],
+        )
+
+        style.configure(
+            "TCombobox",
+            fieldbackground=BG_INPUT,
+            background=BG_INPUT,
+            foreground=FG_TEXT,
+            bordercolor=BORDER,
+            arrowcolor=FG_TEXT,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", BG_INPUT)],
+            foreground=[("readonly", FG_TEXT)],
+        )
+
+        style.configure(
+            "Util.Horizontal.TProgressbar",
+            troughcolor="#1A1A1A",
+            background=ACCENT,
+            bordercolor=BORDER,
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+            thickness=7,
+        )
+        style.configure(
+            "Meter.Horizontal.TProgressbar",
+            troughcolor="#1A1A1A",
+            background="#4A90E2",
+            bordercolor=BG_PANEL,
+            lightcolor="#4A90E2",
+            darkcolor="#4A90E2",
+            thickness=5,
+        )
+
     def _build_ui(self) -> None:
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(3, weight=1)
 
-        # 1) Ust Baslik Cubugu
-        header = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=12)
-        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
-        header.grid_columnconfigure(1, weight=1)
+        # 1) Ust Donanim Bilgi Seridi
+        top = tk.Frame(self, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        top.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        top.columnconfigure(1, weight=1)
 
-        title_lbl = ctk.CTkLabel(
-            header,
-            text="SpotiFan",
-            font=ctk.CTkFont(size=22, weight="bold"),
-            text_color=ACCENT_GREEN,
+        self.device_lbl = tk.Label(
+            top, text="Laptop: Taraniyor...", bg=BG_PANEL, fg=FG_TEXT, font=FONT_UI_BOLD, anchor="w"
         )
-        title_lbl.grid(row=0, column=0, padx=(16, 8), pady=12, sticky="w")
+        self.device_lbl.grid(row=0, column=0, padx=(10, 12), pady=7, sticky="w")
 
-        subtitle = ctk.CTkLabel(
-            header,
-            text="Bilgisayar Fanlariyla Spotify Muzik Motoru",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_MUTED,
+        self.driver_lbl = tk.Label(
+            top, text="Surucu: --", bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI, anchor="w"
         )
-        subtitle.grid(row=0, column=1, sticky="w")
+        self.driver_lbl.grid(row=0, column=1, padx=4, pady=7, sticky="ew")
 
-        admin_text = (
-            "Yonetici: EVET"
-            if is_windows_admin()
-            else ("Yonetici: HAYIR (Simulasyon)" if sys.platform == "win32" else f"Platform: {sys.platform}")
+        self.admin_lbl = tk.Label(
+            top, text="Standart", bg=BG_PANEL, fg=WARN_AMBER, font=FONT_MONO, anchor="e"
         )
-        admin_color = ACCENT_GREEN if is_windows_admin() else ACCENT_AMBER
-        self.admin_badge = ctk.CTkLabel(
-            header,
-            text=admin_text,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=admin_color,
+        self.admin_lbl.grid(row=0, column=2, padx=10, pady=7)
+
+        ttk.Button(top, text="Tekrar Tara", command=self._on_rescan).grid(
+            row=0, column=3, padx=(0, 8), pady=5
         )
-        self.admin_badge.grid(row=0, column=2, padx=(8, 12))
 
-        self.backend_menu = ctk.CTkOptionMenu(
-            header,
-            values=["Windows Donanim (LHM)", "Simulasyon Modu"],
-            width=195,
-            fg_color=BG_ELEVATED,
-            button_color="#333333",
-            command=self._on_backend_selected,
+        # 2) Spotify & Oynatma Satiri
+        sp_bar = tk.Frame(self, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        sp_bar.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
+        sp_bar.columnconfigure(1, weight=1)
+
+        tk.Label(sp_bar, text="Spotify:", bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI).grid(
+            row=0, column=0, padx=(10, 6), pady=8
         )
-        self.backend_menu.set(
-            "Windows Donanim (LHM)"
-            if self.engine.backend.backend_id == "windows_lhm"
-            else "Simulasyon Modu"
+        self.track_lbl = tk.Label(
+            sp_bar, text="Bekleniyor...", bg=BG_PANEL, fg=FG_TEXT, font=FONT_UI_BOLD, anchor="w"
         )
-        self.backend_menu.grid(row=0, column=3, padx=(0, 14), pady=10)
+        self.track_lbl.grid(row=0, column=1, padx=(0, 8), pady=8, sticky="ew")
 
-        # 2) Spotify Simdi Caliyor + Kontrol Cubugu
-        spotify_card = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=12)
-        spotify_card.grid(row=1, column=0, sticky="ew", padx=16, pady=6)
-        spotify_card.grid_columnconfigure(0, weight=1)
-
-        left_sp = ctk.CTkFrame(spotify_card, fg_color="transparent")
-        left_sp.grid(row=0, column=0, sticky="ew", padx=16, pady=12)
-
-        ctk.CTkLabel(
-            left_sp,
-            text="SPOTIFY SIMDI CALIYOR",
-            font=ctk.CTkFont(size=10, weight="bold"),
-            text_color=ACCENT_GREEN,
-        ).pack(anchor="w")
-
-        self.track_label = ctk.CTkLabel(
-            left_sp,
-            text="Spotify bekleniyor...",
-            font=ctk.CTkFont(size=16, weight="bold"),
-            text_color=TEXT_PRIMARY,
-            anchor="w",
+        ttk.Button(sp_bar, text="Onceki", width=7, command=self.engine.spotify_previous).grid(
+            row=0, column=2, padx=2, pady=6
         )
-        self.track_label.pack(anchor="w", pady=(2, 0))
-
-        transport = ctk.CTkFrame(spotify_card, fg_color="transparent")
-        transport.grid(row=0, column=1, padx=16, pady=12)
-
-        ctk.CTkButton(
-            transport,
-            text="⏮",
-            width=40,
-            height=36,
-            fg_color=BG_ELEVATED,
-            hover_color="#333333",
-            command=self.engine.spotify_previous,
-        ).pack(side="left", padx=3)
-
-        ctk.CTkButton(
-            transport,
-            text="⏯",
-            width=46,
-            height=36,
-            fg_color=BG_ELEVATED,
-            hover_color="#333333",
-            command=self.engine.spotify_play_pause,
-        ).pack(side="left", padx=3)
-
-        ctk.CTkButton(
-            transport,
-            text="⏭",
-            width=40,
-            height=36,
-            fg_color=BG_ELEVATED,
-            hover_color="#333333",
-            command=self.engine.spotify_next,
-        ).pack(side="left", padx=(3, 14))
-
-        self.start_btn = ctk.CTkButton(
-            transport,
-            text="▶  Fanlarla Cal",
-            width=165,
-            height=40,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color=ACCENT_GREEN,
-            hover_color=ACCENT_GREEN_HOVER,
-            text_color="#000000",
-            command=self._toggle_play,
+        ttk.Button(sp_bar, text="Oynat/Dur", width=9, command=self.engine.spotify_play_pause).grid(
+            row=0, column=3, padx=2, pady=6
         )
-        self.start_btn.pack(side="left")
-
-        # 3) Canli Ses Analizi + Mod Secici
-        mid_frame = ctk.CTkFrame(self, fg_color="transparent")
-        mid_frame.grid(row=2, column=0, sticky="ew", padx=16, pady=6)
-        mid_frame.grid_columnconfigure(0, weight=1)
-        mid_frame.grid_columnconfigure(1, weight=1)
-
-        # Sol Kart: Nota ve Frekans Gostergesi
-        viz_card = ctk.CTkFrame(mid_frame, fg_color=BG_CARD, corner_radius=12)
-        viz_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-        viz_card.grid_columnconfigure(1, weight=1)
-
-        self.note_label = ctk.CTkLabel(
-            viz_card,
-            text="--",
-            font=ctk.CTkFont(size=42, weight="bold"),
-            text_color=ACCENT_GREEN,
-            width=96,
+        ttk.Button(sp_bar, text="Sonraki", width=7, command=self.engine.spotify_next).grid(
+            row=0, column=4, padx=(2, 10), pady=6
         )
-        self.note_label.grid(row=0, column=0, rowspan=3, padx=(16, 12), pady=12)
 
-        self.freq_label = ctk.CTkLabel(
-            viz_card,
-            text="Frekans: -- Hz   •   Vurus: -",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_PRIMARY,
-            anchor="w",
+        self.start_btn = ttk.Button(
+            sp_bar, text="Baslat", style="Primary.TButton", width=11, command=self._toggle_play
         )
-        self.freq_label.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=(12, 4))
+        self.start_btn.grid(row=0, column=5, padx=(0, 8), pady=6)
 
-        bars_frame = ctk.CTkFrame(viz_card, fg_color="transparent")
-        bars_frame.grid(row=1, column=1, rowspan=2, sticky="ew", padx=(0, 14), pady=(0, 12))
-        bars_frame.grid_columnconfigure(1, weight=1)
+        # 3) Mod + Canli Ses Analizi Seridi
+        ctrl = tk.Frame(self, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        ctrl.grid(row=2, column=0, sticky="ew", padx=10, pady=4)
+        ctrl.columnconfigure(2, weight=1)
 
-        self.bass_bar = self._make_meter(bars_frame, 0, "Bas")
-        self.mid_bar = self._make_meter(bars_frame, 1, "Orta")
-        self.treble_bar = self._make_meter(bars_frame, 2, "Tiz")
+        # Sol: Nota ve Hz
+        pitch_box = tk.Frame(ctrl, bg=BG_PANEL)
+        pitch_box.grid(row=0, column=0, rowspan=2, padx=(10, 12), pady=6, sticky="ns")
 
-        # Sag Kart: Mod ve Ayarlar
-        mode_card = ctk.CTkFrame(mid_frame, fg_color=BG_CARD, corner_radius=12)
-        mode_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-        mode_card.grid_columnconfigure(0, weight=1)
-
-        self.mode_seg = ctk.CTkSegmentedButton(
-            mode_card,
-            values=list(MODE_LABELS.keys()),
-            selected_color=ACCENT_GREEN,
-            selected_hover_color=ACCENT_GREEN_HOVER,
-            command=self._on_mode_change,
+        self.note_lbl = tk.Label(
+            pitch_box, text="--", bg=BG_PANEL, fg=FG_TEXT, font=FONT_MONO_LG, width=4, anchor="w"
         )
-        self.mode_seg.set(MODE_VALUES_TO_LABELS.get(self.engine.config.play_mode, "Melodi (Spotify)"))
-        self.mode_seg.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+        self.note_lbl.pack(anchor="w")
 
-        sub_ctrl = ctk.CTkFrame(mode_card, fg_color="transparent")
-        sub_ctrl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+        self.freq_lbl = tk.Label(
+            pitch_box, text="  0.0 Hz", bg=BG_PANEL, fg=FG_MUTED, font=FONT_MONO, anchor="w"
+        )
+        self.freq_lbl.pack(anchor="w")
 
-        ctk.CTkLabel(
-            sub_ctrl, text="Test Melodisi:", font=ctk.CTkFont(size=12), text_color=TEXT_MUTED
-        ).pack(side="left", padx=(0, 6))
+        # Orta: Bas / Orta / Tiz ince cubuklar
+        meters = tk.Frame(ctrl, bg=BG_PANEL)
+        meters.grid(row=0, column=1, rowspan=2, padx=(0, 14), pady=6, sticky="ns")
+        self.bass_bar = self._make_meter(meters, 0, "Bas")
+        self.mid_bar = self._make_meter(meters, 1, "Orta")
+        self.treble_bar = self._make_meter(meters, 2, "Tiz")
+
+        # Sag Ust: Mod secimi + Test melodisi
+        mode_row = tk.Frame(ctrl, bg=BG_PANEL)
+        mode_row.grid(row=0, column=2, sticky="ew", padx=(0, 10), pady=(6, 2))
+
+        self.mode_var = tk.StringVar(value=self.engine.config.play_mode)
+        for text, val in MODE_OPTIONS:
+            ttk.Radiobutton(
+                mode_row,
+                text=text,
+                value=val,
+                variable=self.mode_var,
+                command=self._on_mode_change,
+            ).pack(side="left", padx=(0, 8))
 
         melody_titles = [m.title for m in BUILT_IN_MELODIES.values()]
         self._melody_title_to_key = {m.title: m.key for m in BUILT_IN_MELODIES.values()}
-        self.melody_menu = ctk.CTkOptionMenu(
-            sub_ctrl,
-            values=melody_titles,
-            width=210,
-            fg_color=BG_ELEVATED,
-            button_color="#333333",
-            command=self._on_melody_change,
-        )
         cur_m = BUILT_IN_MELODIES.get(self.engine.config.test_melody_name)
-        if cur_m:
-            self.melody_menu.set(cur_m.title)
-        self.melody_menu.pack(side="left", padx=(0, 10))
-
-        self.preview_var = tk.BooleanVar(value=self.engine.config.audio_preview_enabled)
-        self.preview_chk = ctk.CTkCheckBox(
-            sub_ctrl,
-            text="Fan Sesi Onizle",
-            variable=self.preview_var,
-            fg_color=ACCENT_GREEN,
-            command=lambda: self.engine.set_audio_preview(bool(self.preview_var.get())),
+        self.melody_var = tk.StringVar(value=cur_m.title if cur_m else melody_titles[0])
+        melody_cb = ttk.Combobox(
+            mode_row,
+            textvariable=self.melody_var,
+            values=melody_titles,
+            state="readonly",
+            width=22,
         )
-        self.preview_chk.pack(side="right")
+        melody_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_melody_change())
+        melody_cb.pack(side="right")
 
-        sliders_row = ctk.CTkFrame(mode_card, fg_color="transparent")
-        sliders_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 10))
+        # Sag Alt: Hassasiyet ve Yumusatma
+        tune_row = tk.Frame(ctrl, bg=BG_PANEL)
+        tune_row.grid(row=1, column=2, sticky="ew", padx=(0, 10), pady=(2, 6))
 
-        ctk.CTkLabel(sliders_row, text="Hassasiyet:", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED).pack(
+        tk.Label(tune_row, text="Hassasiyet:", bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI).pack(
             side="left", padx=(0, 4)
         )
-        self.sens_slider = ctk.CTkSlider(
-            sliders_row,
+        self.sens_var = tk.DoubleVar(value=self.engine.config.audio_sensitivity)
+        tk.Scale(
+            tune_row,
             from_=0.4,
             to=2.5,
-            width=120,
-            progress_color=ACCENT_GREEN,
-            command=self._on_sensitivity_change,
-        )
-        self.sens_slider.set(self.engine.config.audio_sensitivity)
-        self.sens_slider.pack(side="left", padx=(0, 14))
+            resolution=0.1,
+            orient="horizontal",
+            variable=self.sens_var,
+            command=lambda _v: setattr(self.engine.config, "audio_sensitivity", float(self.sens_var.get())),
+            length=110,
+            showvalue=False,
+            bg=BG_PANEL,
+            troughcolor=BG_INPUT,
+            highlightthickness=0,
+            sliderrelief="flat",
+            activebackground=ACCENT,
+        ).pack(side="left", padx=(0, 14))
 
-        ctk.CTkLabel(sliders_row, text="Yumusatma:", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED).pack(
+        tk.Label(tune_row, text="Yumusatma:", bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI).pack(
             side="left", padx=(0, 4)
         )
-        self.smooth_slider = ctk.CTkSlider(
-            sliders_row,
+        self.smooth_var = tk.DoubleVar(value=self.engine.config.smoothing_alpha)
+        tk.Scale(
+            tune_row,
             from_=0.15,
             to=0.95,
-            width=120,
-            progress_color=ACCENT_GREEN,
-            command=self._on_smooth_change,
+            resolution=0.05,
+            orient="horizontal",
+            variable=self.smooth_var,
+            command=lambda _v: setattr(self.engine.config, "smoothing_alpha", float(self.smooth_var.get())),
+            length=110,
+            showvalue=False,
+            bg=BG_PANEL,
+            troughcolor=BG_INPUT,
+            highlightthickness=0,
+            sliderrelief="flat",
+            activebackground=ACCENT,
+        ).pack(side="left")
+
+        # 4) Gercek Laptop Fanlari Tablosu
+        fans_box = tk.Frame(self, bg=BG_WIN, highlightbackground=BORDER, highlightthickness=1)
+        fans_box.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        fans_box.columnconfigure(0, weight=1)
+        fans_box.rowconfigure(1, weight=1)
+
+        # Tablo Basligi
+        hdr = tk.Frame(fans_box, bg="#2A2A2D")
+        hdr.grid(row=0, column=0, sticky="ew")
+        hdr.columnconfigure(1, weight=1)
+
+        tk.Label(hdr, text=" ", bg="#2A2A2D", fg=FG_MUTED, width=3).grid(row=0, column=0, padx=(8, 4), pady=4)
+        tk.Label(hdr, text="Gercek Laptop Fanlari", bg="#2A2A2D", fg=FG_MUTED, font=FONT_UI_BOLD, anchor="w").grid(
+            row=0, column=1, padx=4, pady=4, sticky="ew"
         )
-        self.smooth_slider.set(self.engine.config.smoothing_alpha)
-        self.smooth_slider.pack(side="left")
-
-        # 4) Fan Listesi ve Kalibrasyon Alani
-        fans_outer = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=12)
-        fans_outer.grid(row=3, column=0, sticky="nsew", padx=16, pady=6)
-        fans_outer.grid_columnconfigure(0, weight=1)
-        fans_outer.grid_rowconfigure(1, weight=1)
-
-        fans_hdr = ctk.CTkFrame(fans_outer, fg_color="transparent")
-        fans_hdr.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
-        fans_hdr.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            fans_hdr,
-            text="ALGILANAN FANLAR",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=TEXT_MUTED,
-        ).grid(row=0, column=0, sticky="w")
-
-        self.calib_btn = ctk.CTkButton(
-            fans_hdr,
-            text="Fanlari Kalibre Et (%30 -> %100)",
-            height=28,
-            fg_color=BG_ELEVATED,
-            hover_color="#333333",
-            command=self.engine.start_calibration,
+        tk.Label(hdr, text="RPM", bg="#2A2A2D", fg=FG_MUTED, font=FONT_UI, width=9, anchor="e").grid(
+            row=0, column=2, padx=6, pady=4
         )
-        self.calib_btn.grid(row=0, column=1, sticky="e")
-
-        self.fans_scroll = ctk.CTkScrollableFrame(fans_outer, fg_color="transparent")
-        self.fans_scroll.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
-        self.fans_scroll.grid_columnconfigure(0, weight=1)
-
-        # 5) Termal Guvenlik ve Acil Durum Alt Cubugu
-        safety_card = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=12)
-        safety_card.grid(row=4, column=0, sticky="ew", padx=16, pady=(6, 14))
-        safety_card.grid_columnconfigure(1, weight=1)
-
-        self.temp_label = ctk.CTkLabel(
-            safety_card,
-            text="CPU: --°C  |  GPU: --°C",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=TEXT_PRIMARY,
+        tk.Label(hdr, text="PWM", bg="#2A2A2D", fg=FG_MUTED, font=FONT_UI, width=16, anchor="center").grid(
+            row=0, column=3, padx=4, pady=4
         )
-        self.temp_label.grid(row=0, column=0, padx=(14, 12), pady=(10, 4), sticky="w")
-
-        limit_frame = ctk.CTkFrame(safety_card, fg_color="transparent")
-        limit_frame.grid(row=0, column=1, sticky="w", pady=(10, 4))
-
-        self.limit_label = ctk.CTkLabel(
-            limit_frame,
-            text=f"Max Guvenli Sicaklik: {int(self.engine.config.max_safe_temp_c)}°C",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_MUTED,
+        tk.Label(hdr, text="Rol", bg="#2A2A2D", fg=FG_MUTED, font=FONT_UI, width=9).grid(
+            row=0, column=4, padx=4, pady=4
         )
-        self.limit_label.pack(side="left", padx=(0, 8))
+        tk.Label(hdr, text="Min%", bg="#2A2A2D", fg=FG_MUTED, font=FONT_UI, width=5).grid(
+            row=0, column=5, padx=4, pady=4
+        )
+        tk.Label(hdr, text="Max%", bg="#2A2A2D", fg=FG_MUTED, font=FONT_UI, width=6).grid(
+            row=0, column=6, padx=(4, 8), pady=4
+        )
 
-        self.temp_slider = ctk.CTkSlider(
-            limit_frame,
+        self.fans_container = tk.Frame(fans_box, bg=BG_WIN)
+        self.fans_container.grid(row=1, column=0, sticky="nsew", padx=6, pady=6)
+        self.fans_container.columnconfigure(0, weight=1)
+
+        # 5) Alt Termal Koruma ve Aksiyon Cubugu
+        bottom = tk.Frame(self, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        bottom.grid(row=4, column=0, sticky="ew", padx=10, pady=(4, 4))
+        bottom.columnconfigure(1, weight=1)
+
+        self.temp_lbl = tk.Label(
+            bottom, text="CPU: --.- C   GPU: --.- C", bg=BG_PANEL, fg=FG_TEXT, font=FONT_MONO, anchor="w"
+        )
+        self.temp_lbl.grid(row=0, column=0, padx=(10, 12), pady=7, sticky="w")
+
+        lim_box = tk.Frame(bottom, bg=BG_PANEL)
+        lim_box.grid(row=0, column=1, sticky="w", pady=6)
+        tk.Label(lim_box, text="Sicaklik Limiti:", bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI).pack(side="left", padx=(0, 4))
+        self.temp_limit_var = tk.StringVar(value=str(int(self.engine.config.max_safe_temp_c)))
+        temp_sp = tk.Spinbox(
+            lim_box,
             from_=65,
-            to=90,
-            number_of_steps=25,
-            width=140,
-            progress_color=ACCENT_AMBER,
+            to=95,
+            increment=1,
+            width=4,
+            textvariable=self.temp_limit_var,
             command=self._on_temp_limit_change,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            buttonbackground=BG_PANEL,
+            insertbackground=FG_TEXT,
+            relief="flat",
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            font=FONT_MONO,
         )
-        self.temp_slider.set(self.engine.config.max_safe_temp_c)
-        self.temp_slider.pack(side="left")
+        temp_sp.bind("<FocusOut>", lambda _e: self._on_temp_limit_change())
+        temp_sp.bind("<Return>", lambda _e: self._on_temp_limit_change())
+        temp_sp.pack(side="left")
+        tk.Label(lim_box, text="C", bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI).pack(side="left", padx=(3, 0))
 
-        self.panic_btn = ctk.CTkButton(
-            safety_card,
-            text="ACIL: Fanlari Otomatige Al",
-            height=34,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color=ACCENT_RED,
-            hover_color=ACCENT_RED_HOVER,
+        self.calib_btn = ttk.Button(bottom, text="Kalibre Et", command=self.engine.start_calibration)
+        self.calib_btn.grid(row=0, column=2, padx=(0, 6), pady=6)
+
+        ttk.Button(
+            bottom,
+            text="Otomatige Al",
+            style="Danger.TButton",
             command=self.engine.emergency_restore_auto,
-        )
-        self.panic_btn.grid(row=0, column=2, padx=14, pady=(10, 4), sticky="e")
+        ).grid(row=0, column=3, padx=(0, 8), pady=6)
 
-        self.status_label = ctk.CTkLabel(
-            safety_card,
+        # 6) Klasik Durum Cubugu
+        self.status_lbl = tk.Label(
+            self,
             text="Hazir",
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_MUTED,
+            bg="#181818",
+            fg=FG_MUTED,
+            font=FONT_UI,
             anchor="w",
+            padx=10,
+            pady=4,
         )
-        self.status_label.grid(row=1, column=0, columnspan=3, sticky="ew", padx=14, pady=(0, 8))
+        self.status_lbl.grid(row=5, column=0, sticky="ew")
 
-    def _make_meter(self, parent, row: int, label: str) -> ctk.CTkProgressBar:
-        ctk.CTkLabel(parent, text=label, width=38, anchor="w", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED).grid(
-            row=row, column=0, padx=(0, 6), pady=2
+    def _make_meter(self, parent: tk.Frame, row: int, label: str) -> ttk.Progressbar:
+        tk.Label(parent, text=label, bg=BG_PANEL, fg=FG_MUTED, font=FONT_UI, width=4, anchor="w").grid(
+            row=row, column=0, padx=(0, 4), pady=1
         )
-        bar = ctk.CTkProgressBar(parent, height=8, progress_color=ACCENT_GREEN, fg_color="#2E2E2E")
-        bar.set(0.0)
-        bar.grid(row=row, column=1, sticky="ew", pady=2)
+        bar = ttk.Progressbar(
+            parent,
+            orient="horizontal",
+            length=84,
+            mode="determinate",
+            maximum=100,
+            style="Meter.Horizontal.TProgressbar",
+        )
+        bar.grid(row=row, column=1, pady=1)
         return bar
+
+    # ------------------------------------------------------------------
+    # Donanim bulunamadiginda gosterilen durust tanilama kutusu (sanal fan yok!)
+    # ------------------------------------------------------------------
+    def _show_no_fans_diagnostics(self, tel: EngineTelemetry) -> None:
+        if self._diag_frame is not None:
+            self._diag_frame.destroy()
+
+        frame = tk.Frame(self.fans_container, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        frame.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
+        frame.columnconfigure(0, weight=1)
+        self._diag_frame = frame
+
+        diag = tel.diagnostics
+        tk.Label(
+            frame,
+            text="Kontrol edilebilir gercek laptop fani bulunamadi.",
+            bg=BG_PANEL,
+            fg=WARN_AMBER,
+            font=FONT_UI_BOLD,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+
+        checks = [
+            f"[{'OK' if diag.is_admin else 'EKSIK'}] Yonetici (Administrator) yetkisi",
+            f"[{'OK' if diag.lhm_dll_found else 'EKSIK'}] LibreHardwareMonitorLib.dll (GPU / EC fan kontrolu)",
+            f"[{'OK' if diag.nbfc_path else 'EKSIK'}] NoteBook FanControl (nbfc.exe - laptop EC fan kontrolu)",
+        ]
+        if tel.probe_errors:
+            checks.append("")
+            checks.append("Tarama ayrintilari:")
+            for err in tel.probe_errors[:4]:
+                checks.append(f"  - {err}")
+
+        checks.extend(
+            [
+                "",
+                "Laptoplarda fan hizi Embedded Controller (EC) uzerinden yonetilir.",
+                "1) Uygulamayi Yonetici olarak calistirin (run_windows.bat -> Sag tik -> Yonetici).",
+                "2) LHM DLL eksikse asagidan indirin.",
+                "3) Laptop CPU fani gorunmuyorsa NoteBook FanControl (NBFC) kurup model profilini secin.",
+            ]
+        )
+
+        tk.Label(
+            frame,
+            text="\n".join(checks),
+            bg=BG_PANEL,
+            fg=FG_TEXT,
+            font=FONT_MONO,
+            justify="left",
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 8))
+
+        btn_row = tk.Frame(frame, bg=BG_PANEL)
+        btn_row.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 10))
+
+        self.dl_btn = ttk.Button(btn_row, text="LHM DLL Indir", command=self._download_lhm_async)
+        self.dl_btn.pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Tekrar Tara", command=self._on_rescan).pack(side="left")
+
+    def _download_lhm_async(self) -> None:
+        if self._downloading_dll:
+            return
+        self._downloading_dll = True
+        self.status_lbl.configure(text="LibreHardwareMonitorLib.dll indiriliyor...")
+
+        def _worker() -> None:
+            script = Path(__file__).resolve().parent.parent.parent / "scripts" / "download_lhm.py"
+            try:
+                subprocess.run([sys.executable, str(script)], check=True, timeout=90)
+                self.after(0, self._on_rescan)
+            except Exception as exc:
+                self.after(0, lambda: self.status_lbl.configure(text=f"DLL indirilemedi: {exc}"))
+            finally:
+                self._downloading_dll = False
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # ------------------------------------------------------------------
     # Olay isleyiciler
     # ------------------------------------------------------------------
+    def _on_rescan(self) -> None:
+        self.engine.rescan_hardware()
+        self._rebuild_fan_rows([], None)
+
     def _toggle_play(self) -> None:
         if self.engine.get_telemetry().running:
             self.engine.stop_playing()
         else:
             self.engine.start_playing()
 
-    def _on_backend_selected(self, label: str) -> None:
-        target = "windows_lhm" if "Windows" in label else "simulator"
-        self.engine.switch_backend(target)
-        self._rebuild_fan_cards([])
+    def _on_mode_change(self) -> None:
+        self.engine.set_play_mode(self.mode_var.get())
 
-    def _on_mode_change(self, label: str) -> None:
-        mode = MODE_LABELS.get(label, "melody")
-        self.engine.set_play_mode(mode)
-
-    def _on_melody_change(self, title: str) -> None:
-        key = self._melody_title_to_key.get(title)
+    def _on_melody_change(self) -> None:
+        key = self._melody_title_to_key.get(self.melody_var.get())
         if key:
             self.engine.config.test_melody_name = key
             if self.engine.config.play_mode == "test_melody":
                 self.engine.set_play_mode("test_melody")
 
-    def _on_sensitivity_change(self, val: float) -> None:
-        self.engine.config.audio_sensitivity = round(float(val), 2)
-
-    def _on_smooth_change(self, val: float) -> None:
-        self.engine.config.smoothing_alpha = round(float(val), 2)
-
-    def _on_temp_limit_change(self, val: float) -> None:
-        v = round(float(val), 0)
+    def _on_temp_limit_change(self) -> None:
+        try:
+            v = max(65.0, min(95.0, float(self.temp_limit_var.get())))
+        except ValueError:
+            return
         self.engine.config.max_safe_temp_c = v
-        self.engine.config.emergency_temp_c = min(98.0, v + 5.0)
-        self.engine.config.cooldown_temp_c = max(45.0, v - 8.0)
-        self.limit_label.configure(text=f"Max Guvenli Sicaklik: {int(v)}°C")
+        self.engine.config.emergency_temp_c = min(98.0, v + 7.0)
+        self.engine.config.cooldown_temp_c = max(50.0, v - 9.0)
 
     # ------------------------------------------------------------------
-    # Periyodik telemetri guncellemesi (20 FPS)
+    # Periyodik guncelleme
     # ------------------------------------------------------------------
-    def _rebuild_fan_cards(self, fans: list[FanInfo]) -> None:
-        for card in self.fan_cards.values():
-            card.destroy()
-        self.fan_cards.clear()
+    def _rebuild_fan_rows(self, fans: List[FanInfo], tel: Optional[EngineTelemetry]) -> None:
+        for row in self.fan_rows.values():
+            row.destroy()
+        self.fan_rows.clear()
+        if self._diag_frame is not None:
+            self._diag_frame.destroy()
+            self._diag_frame = None
+
+        if not fans:
+            if tel is not None:
+                self._show_no_fans_diagnostics(tel)
+            return
+
         for idx, fan in enumerate(fans):
-            card = FanCard(self.fans_scroll, fan, self.engine)
-            card.grid(row=idx, column=0, sticky="ew", padx=4, pady=5)
-            self.fan_cards[fan.fan_id] = card
+            row = FanRowWidget(self.fans_container, fan, self.engine)
+            row.grid(row=idx, column=0, sticky="ew", pady=(0, 4))
+            self.fan_rows[fan.fan_id] = row
 
     def _schedule_refresh(self) -> None:
         self._refresh_ui()
-        self.after(50, self._schedule_refresh)
+        self.after(60, self._schedule_refresh)
 
     def _refresh_ui(self) -> None:
-        tel: EngineTelemetry = self.engine.get_telemetry()
+        tel = self.engine.get_telemetry()
 
-        # Baslat / Durdur dugmesi
+        # Ust bilgi
+        self.device_lbl.configure(text=f"Laptop: {tel.diagnostics.device_label}")
+        self.driver_lbl.configure(text=f"Surucu: {tel.backend_name}")
+        if tel.diagnostics.is_admin:
+            self.admin_lbl.configure(text="ADMIN", fg=OK_GREEN)
+        else:
+            self.admin_lbl.configure(text="ADMIN YOK", fg=WARN_AMBER)
+
+        # Baslat/Durdur
+        has_fans = len(tel.fans) > 0
         if tel.running:
-            self.start_btn.configure(
-                text="⏹  Durdur",
-                fg_color=ACCENT_RED,
-                hover_color=ACCENT_RED_HOVER,
-                text_color="#FFFFFF",
-            )
+            self.start_btn.configure(text="Durdur", style="Danger.TButton", state="normal")
         else:
             self.start_btn.configure(
-                text="▶  Fanlarla Cal",
-                fg_color=ACCENT_GREEN,
-                hover_color=ACCENT_GREEN_HOVER,
-                text_color="#000000",
+                text="Baslat",
+                style="Primary.TButton",
+                state="normal" if has_fans else "disabled",
             )
 
-        # Spotify sarki bilgisi
-        self.track_label.configure(text=tel.track.display_text)
+        # Spotify
+        self.track_lbl.configure(text=tel.track.display_text)
 
         # Nota & Spektrum
-        self.note_label.configure(text=tel.audio.note_name)
-        freq_txt = f"{tel.audio.pitch_hz:.1f} Hz" if tel.audio.pitch_hz else "-- Hz"
-        beat_txt = "VURUS!" if tel.audio.beat_detected else "-"
-        self.freq_label.configure(text=f"Frekans: {freq_txt}   •   Ritim: {beat_txt}")
-        self.bass_bar.set(tel.audio.bass_energy)
-        self.mid_bar.set(tel.audio.mid_energy)
-        self.treble_bar.set(tel.audio.treble_energy)
+        self.note_lbl.configure(text=tel.audio.note_name)
+        freq_s = f"{tel.audio.pitch_hz:6.1f} Hz" if tel.audio.pitch_hz else "  0.0 Hz"
+        self.freq_lbl.configure(text=freq_s)
+        self.bass_bar["value"] = tel.audio.bass_energy * 100.0
+        self.mid_bar["value"] = tel.audio.mid_energy * 100.0
+        self.treble_bar["value"] = tel.audio.treble_energy * 100.0
 
-        # Fan kartlari
-        current_ids = [f.fan_id for f in tel.fans]
-        if list(self.fan_cards.keys()) != current_ids:
-            self._rebuild_fan_cards(tel.fans)
+        # Fan satirlari veya tanilama
+        cur_ids = [f.fan_id for f in tel.fans]
+        if cur_ids != list(self.fan_rows.keys()) or (not cur_ids and self._diag_frame is None):
+            self._rebuild_fan_rows(tel.fans, tel)
 
         for fan in tel.fans:
-            card = self.fan_cards.get(fan.fan_id)
-            if card is not None:
-                blade_hz = tel.fan_blade_freqs.get(fan.fan_id, 0.0)
-                card.refresh(fan, blade_hz=blade_hz, running=tel.running)
+            row = self.fan_rows.get(fan.fan_id)
+            if row is not None:
+                row.refresh(fan)
 
-        # Sicakliklar ve guvenlik
-        cpu_s = f"{tel.thermals.cpu_temp_c:.1f}°C" if tel.thermals.cpu_temp_c is not None else "--°C"
-        gpu_s = f"{tel.thermals.gpu_temp_c:.1f}°C" if tel.thermals.gpu_temp_c is not None else "--°C"
-        temp_color = TEXT_PRIMARY
+        # Sicakliklar
+        cpu_s = f"{tel.thermals.cpu_temp_c:4.1f} C" if tel.thermals.cpu_temp_c is not None else "--.- C"
+        gpu_s = f"{tel.thermals.gpu_temp_c:4.1f} C" if tel.thermals.gpu_temp_c is not None else "--.- C"
+        temp_fg = FG_TEXT
         if tel.safety.override_active:
-            temp_color = ACCENT_RED
-        elif tel.thermals.max_temp_c is not None and tel.thermals.max_temp_c >= self.engine.config.max_safe_temp_c - 8:
-            temp_color = ACCENT_AMBER
-        self.temp_label.configure(text=f"CPU: {cpu_s}  |  GPU: {gpu_s}", text_color=temp_color)
+            temp_fg = DANGER_RED
+        elif tel.thermals.max_temp_c is not None and tel.thermals.max_temp_c >= self.engine.config.max_safe_temp_c - 6:
+            temp_fg = WARN_AMBER
+        self.temp_lbl.configure(text=f"CPU: {cpu_s}   GPU: {gpu_s}", fg=temp_fg)
 
-        # Kalibrasyon / Durum mesaji
+        # Kalibrasyon butonu
         if tel.calibrating:
-            pct = int(tel.calibration_progress * 100)
-            self.calib_btn.configure(state="disabled", text=f"Kalibre ediliyor... %{pct}")
+            self.calib_btn.configure(state="disabled", text=f"Kalibrasyon %{int(tel.calibration_progress * 100)}")
         else:
-            self.calib_btn.configure(state="normal", text="Fanlari Kalibre Et (%30 -> %100)")
+            self.calib_btn.configure(state="normal" if has_fans else "disabled", text="Kalibre Et")
 
+        # Durum cubugu
         if tel.safety.override_active:
-            self.status_label.configure(text=tel.safety.reason, text_color=ACCENT_RED)
+            self.status_lbl.configure(text=tel.safety.reason, fg=DANGER_RED)
         else:
-            self.status_label.configure(text=tel.status_message, text_color=TEXT_MUTED)
+            self.status_lbl.configure(text=tel.status_message, fg=FG_MUTED)
 
     def _on_close(self) -> None:
         self.engine.shutdown()

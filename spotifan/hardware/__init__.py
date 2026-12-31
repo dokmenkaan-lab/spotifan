@@ -1,1 +1,1 @@
-"""Donanim fan kontrol arka uclari (Windows LHM, Linux hwmon, Simulasyon)."""
+"""Gercek donanim fan kontrol arka uclari (Windows NBFC EC, Windows LHM, Linux hwmon)."""

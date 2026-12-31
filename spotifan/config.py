@@ -1,4 +1,4 @@
-"""Uygulama yapilandirmasi ve kalici ayar yonetimi."""
+"""Uygulama yapilandirmasi ve kalici ayar yonetimi (gercek laptop fanlari)."""
 
 from __future__ import annotations
 
@@ -13,32 +13,30 @@ CONFIG_FILENAME = "spotifan_config.json"
 
 @dataclass
 class FanSettings:
-    """Tek bir fan icin kullanici ayarlari ve kalibrasyon verisi."""
+    """Tek bir gercek laptop fani icin ayarlar ve kalibrasyon verisi."""
 
     fan_id: str
     enabled: bool = True
     blade_count: int = 7
-    min_pwm: float = 25.0
+    min_pwm: float = 30.0
     max_pwm: float = 100.0
     role: str = "melody"  # "melody" | "bass" | "treble"
-    # Kalibrasyon noktaları: [(pwm_percent, measured_rpm), ...]
+    # Kalibrasyon noktalari: [(pwm_percent, measured_rpm), ...]
     calibration_points: List[List[float]] = field(default_factory=list)
 
 
 @dataclass
 class AppConfig:
-    """Genel uygulama ayarlari."""
+    """Genel uygulama ayarlari (laptop sicaklik ve fan varsayilanlari)."""
 
-    backend: str = "auto"  # "auto" | "windows_lhm" | "linux_hwmon" | "simulator"
     play_mode: str = "melody"  # "melody" | "rhythm" | "harmony" | "test_melody"
     test_melody_name: str = "imperial_march"
-    max_safe_temp_c: float = 80.0
-    emergency_temp_c: float = 85.0
-    cooldown_temp_c: float = 72.0
+    max_safe_temp_c: float = 85.0
+    emergency_temp_c: float = 92.0
+    cooldown_temp_c: float = 76.0
     update_hz: float = 20.0
     smoothing_alpha: float = 0.45
     audio_sensitivity: float = 1.0
-    audio_preview_enabled: bool = False
     lhm_dll_path: str = "libs/LibreHardwareMonitorLib.dll"
     fans: Dict[str, FanSettings] = field(default_factory=dict)
 
@@ -66,7 +64,9 @@ class AppConfig:
         fans: Dict[str, FanSettings] = {}
         for fid, fdata in fans_raw.items():
             if isinstance(fdata, dict):
-                fans[fid] = FanSettings(**{k: v for k, v in fdata.items() if k in FanSettings.__dataclass_fields__})
+                fans[fid] = FanSettings(
+                    **{k: v for k, v in fdata.items() if k in FanSettings.__dataclass_fields__}
+                )
 
         valid_fields = {k: v for k, v in raw.items() if k in cls.__dataclass_fields__}
         cfg = cls(**valid_fields)

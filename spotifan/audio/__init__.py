@@ -1,1 +1,1 @@
-"""Ses yakalama ve akustik onizleme modulleri."""
+"""Windows WASAPI loopback ses yakalama modulu."""

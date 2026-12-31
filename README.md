@@ -1,86 +1,36 @@
 # SpotiFan
 
-**Bilgisayarınızın fanları ile Spotify şarkılarını çalan yerel Windows masaüstü uygulaması.**  
-*(Web sitesi değildir — Python + CustomTkinter ile geliştirilmiş saf masaüstü pencere uygulamasıdır.)*
+Gerçek Windows laptop fanları ile Spotify şarkılarını çalan sade masaüstü uygulaması.  
+Web sitesi veya sanal fan simülatörü içermez; doğrudan bilgisayarınızın gerçek fan donanımını (EC / GPU) kontrol eder.
 
-## Nasıl Çalışır?
+## Gerçek Laptop Fan Kontrolü Nasıl Çalışır?
 
-Bir bilgisayar fanının çıkardığı temel akustik frekans (kanat geçiş frekansı), fanın devir hızına (RPM) ve kanat sayısına bağlıdır:
+Laptoplarda fanlar masaüstü anakartlarından farklı olarak **Embedded Controller (EC)** ve harici GPU sürücüleri üzerinden yönetilir. SpotiFan iki gerçek donanım kaynağını birlikte tarar:
 
-$$f_{\text{kanat}} = \frac{\text{RPM} \times N_{\text{kanat}}}{60}$$
+1. **NoteBook FanControl (NBFC / `nbfc.exe`):** ASUS, Lenovo, HP, Acer, Dell, MSI, Monster/Clevo, Casper vb. yüzlerce laptopun gerçek EC fanlarını doğrudan kontrol eder.
+2. **LibreHardwareMonitor (`LibreHardwareMonitorLib.dll`):** Desteklenen laptop GPU fanlarını, EC/SuperIO fanlarını ve CPU/GPU sıcaklık sensörlerini okur/yönetir.
 
-**SpotiFan**, bilgisayarınızda Spotify çalarken:
+Her ikisi de aynı anda çalışabilir (ör. CPU fanı NBFC üzerinden, GPU fanı LHM üzerinden). Kontrol edilebilir gerçek bir fan bulunmazsa uygulama sahte/sanal fan uydurmaz; bilgisayar modelinizi ve eksik sürücü/yetki durumunu açıkça listeler.
 
-1. **Canlı Ses Yakalama (WASAPI Loopback):** Hiçbir Spotify API anahtarı veya sanal ses kablosu gerektirmeden doğrudan hoparlöre giden Spotify sesini yakalar.
-2. **Gerçek Zamanlı Müzik Analizi (DSP):** YIN temel frekans (pitch) algoritması ile melodinin notasını (`A4`, `C#5` vb.) ve FFT ile **Bas / Orta / Tiz** enerjilerini + ritim vuruşlarını çıkarır.
-3. **Oktav Katlamalı RPM/PWM Eşleme:** Algılanan notayı fanın fiziksel devir aralığına (ör. 800–2500 RPM) oktav katlayarak indirger ve fan kalibrasyon eğrisine göre PWM (%) sinyali üretir.
-4. **Donanım Fan Kontrolü (Windows):** `LibreHardwareMonitorLib.dll` üzerinden anakart (SuperIO) ve GPU fanlarını yönetir. Yonetici yetkisi yoksa veya test etmek isterseniz **Simülasyon Modu** + **Fan Sesi Önizleme** ile güvenle deneyebilirsiniz.
-5. **Termal Güvenlik Koruyucusu:** CPU ve GPU sıcaklıklarını anlık izler. Belirlenen sınır (varsayılan `80°C`) aşılırsa müzik modülasyonunu anında kesip fanları `%100` soğutmaya alır. Uygulama kapandığında tüm fanlar otomatik olarak BIOS/donanım kontrolüne geri döndürülür.
+## Ses ve Nota Eşleme
 
----
+- **WASAPI Loopback (`pyaudiowpatch`):** Spotify API anahtarı veya sanal ses kablosu gerekmeden hoparlöre giden Spotify sesini yakalar.
+- **YIN Pitch + FFT Enerji Analizi:** Çalan şarkının notasını ve Bas / Orta / Tiz enerjilerini çıkarıp laptop fanının gerçek devir aralığına (`1800–5200 RPM` veya kalibrasyon eğrinize) eşler.
+- **Modlar:** `Melodi` (canlı Spotify notası), `Ritim` (bas vuruşları), `Coklu` (CPU/GPU fanlarına ayrı roller), `Test` (Imperial March, Mario, Nokia, Do-Re-Mi).
+- **Termal Koruma:** Laptop sıcaklıklarına uygun olarak varsayılan sınır `85°C` (`92°C` acil soğutma). Limit aşılırsa fanlar anında `%100` soğutmaya alınır; uygulama kapanınca tüm fanlar otomatik EC/BIOS kontrolüne döndürülür.
 
-## Özellikler
+## Windows Kurulumu
 
-- **4 Farklı Çalma Modu:**
-  - **Melodi (Spotify):** Canlı Spotify şarkısının notasını fan devrine dönüştürür.
-  - **Ritim / Bas:** Bas vuruşlarına göre fan hızını ritmik olarak dalgalandırır.
-  - **Çoklu Fan Armoni:** Her fana ayrı rol atayabilirsiniz (`Melodi`, `Bas`, `Tiz`).
-  - **Test Melodisi:** Spotify açmadan hemen fanlarınızı test edin (*Imperial March*, *Super Mario Bros*, *Nokia*, *Do-Re-Mi Gam*).
-- **Sıfır Kurulum Spotify Entegrasyonu:** Windows'taki Spotify masaüstü uygulamasından çalan şarkı adını otomatik okur; `⏮ / ⏯ / ⏭` medya tuşlarıyla kontrol eder. (İsteğe bağlı olarak `.env` ile Spotify Web API de desteklenir.)
-- **Otomatik Fan Kalibrasyonu:** `%30 -> %100` PWM taraması yaparak her fanın gerçek RPM eğrisini ölçer ve kaydeder.
-- **Acil Durum Butonu:** Tek tıkla tüm fanları anında otomatik moda döndürür.
-
----
-
-## Windows Kurulumu ve Çalıştırma
-
-### Gereksinimler
-- Windows 10 / 11
-- Python 3.10 veya üzeri
-
-### Hızlı Başlatma (Tek Tık)
-1. Depoyu indirin veya klonlayın:
+1. Depoyu indirin:
    ```bat
    git clone https://github.com/dokmenkaan-lab/spotifan.git
    cd spotifan
    ```
 2. **`run_windows.bat`** dosyasına sağ tıklayıp **"Yönetici olarak çalıştır"** (*Run as Administrator*) deyin.
-   - Script otomatik olarak sanal ortam (`.venv`) oluşturur, bağımlılıkları kurar, resmi `LibreHardwareMonitorLib.dll` dosyasını `libs/` klasörüne indirir ve uygulamayı açar.
-   - Yönetici olarak çalıştırmazsanız uygulama güvenli **Simülasyon Modu** ile açılır.
+   - Bağımlılıkları ve `LibreHardwareMonitorLib.dll` dosyasını otomatik kurup arayüzü açar.
+3. Laptopunuzun CPU fanı sadece LHM ile görünmüyorsa **NoteBook FanControl (NBFC)** kurup kendi laptop model profilinizi seçin (`nbfc config --recommend` -> `nbfc config --apply "<profil>"`), ardından SpotiFan içinden **Tekrar Tara** butonuna basın.
 
-### Manuel Kurulum
-```bat
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python scripts\download_lhm.py
-python -m spotifan
-```
-
----
-
-## İsteğe Bağlı: Spotify Web API
-
-SpotiFan, Windows'ta Spotify masaüstü uygulaması ile **hiçbir API anahtarı olmadan** çalışır.  
-İsterseniz daha zengin oynatma kontrolü için `.env.example` dosyasını `.env` olarak kopyalayıp Spotify Developer bilgilerinizi ekleyebilirsiniz:
-
-```env
-SPOTIFY_CLIENT_ID=your_client_id
-SPOTIFY_CLIENT_SECRET=your_client_secret
-SPOTIFY_REDIRECT_URI=http://127.0.0.1:8888/callback
-```
-
----
-
-## Önemli Donanım ve Güvenlik Notları
-
-- **Laptop Fanları:** Bazı dizüstü bilgisayarların fanları üretici EC (Embedded Controller) tarafından kilitli olabilir; masaüstü anakart PWM fanlarında ve birçok ekran kartı fanında en iyi sonucu alırsınız.
-- **Mekanik Aşınma:** Fan hızını çok uzun süre agresif şekilde değiştirmek fan rulmanlarını yorabilir. Eğlence/deney amaçlı kısa oturumlarda kullanmanız önerilir.
-- **Sıcaklık Koruması:** Varsayılan maksimum güvenli sıcaklık `80°C` olarak ayarlıdır; arayüzden `65°C`–`90°C` arasında değiştirebilirsiniz.
-
----
-
-## Geliştirme ve Testler
+## Testler
 
 ```bash
 pip install -e ".[dev]"
