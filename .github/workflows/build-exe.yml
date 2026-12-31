@@ -24,10 +24,10 @@ jobs:
       - name: Install dependencies and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller pytest
+          pip install -r requirements.txt -e . pyinstaller pytest
 
       - name: Run unit tests
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Download LibreHardwareMonitorLib.dll
         run: python scripts/download_lhm.py
