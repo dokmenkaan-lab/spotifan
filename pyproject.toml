@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spotifan"
+version = "1.0.0"
+description = "Bilgisayarinizin fanlari ile Spotify sarkilarini calan Windows masaustu uygulamasi"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "customtkinter>=5.2.2",
+    "numpy>=1.26.0",
+    "scipy>=1.11.0",
+    "spotipy>=2.23.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+windows = [
+    "pyaudiowpatch>=0.2.12.6",
+    "pythonnet>=3.0.3",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+spotifan = "spotifan.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["spotifan*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
