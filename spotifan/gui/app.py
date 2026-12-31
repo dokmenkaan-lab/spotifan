@@ -649,12 +649,13 @@ class SpotiFanApp(tk.Tk):
         self.status_lbl.configure(text="LibreHardwareMonitorLib.dll indiriliyor...")
 
         def _worker() -> None:
-            script = Path(__file__).resolve().parent.parent.parent / "scripts" / "download_lhm.py"
+            from spotifan.hardware.lhm_downloader import download_lhm_dll
+
             try:
-                subprocess.run([sys.executable, str(script)], check=True, timeout=90)
+                download_lhm_dll()
                 self.after(0, self._on_rescan)
             except Exception as exc:
-                self.after(0, lambda: self.status_lbl.configure(text=f"DLL indirilemedi: {exc}"))
+                self.after(0, lambda err=exc: self.status_lbl.configure(text=f"DLL indirilemedi: {err}"))
             finally:
                 self._downloading_dll = False
 

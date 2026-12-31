@@ -80,7 +80,7 @@ def test_engine_drives_real_laptop_fans_in_test_melody_mode() -> None:
     cfg = AppConfig(play_mode="test_melody", test_melody_name="imperial_march")
     engine = SpotiFanEngine(config=cfg, backend=stub)
     try:
-        tel = engine.step_once(now=0.1)
+        tel = engine.step_once(now=engine._melody_start_ts + 0.1)
         assert len(tel.fans) == 2
         assert tel.audio.pitch_hz is not None
         assert "nbfc:0" in stub.last_pwm

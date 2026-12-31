@@ -69,6 +69,8 @@ def _read_windows_bios_info() -> tuple[str, str]:
 
 
 def collect_laptop_diagnostics(lhm_dll_path: str | Path = "libs/LibreHardwareMonitorLib.dll") -> LaptopDiagnostics:
+    from spotifan.hardware.lhm_downloader import resolve_lhm_dll_path
+
     mfg, model = _read_windows_bios_info()
     try:
         import clr  # type: ignore  # noqa: F401
@@ -81,7 +83,7 @@ def collect_laptop_diagnostics(lhm_dll_path: str | Path = "libs/LibreHardwareMon
         manufacturer=mfg,
         model=model,
         is_admin=is_windows_admin(),
-        lhm_dll_found=Path(lhm_dll_path).resolve().exists(),
+        lhm_dll_found=resolve_lhm_dll_path(lhm_dll_path).exists(),
         pythonnet_installed=has_pythonnet,
         nbfc_path=find_nbfc_executable(),
     )

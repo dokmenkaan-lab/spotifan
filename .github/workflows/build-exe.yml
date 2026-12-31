@@ -1,0 +1,62 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Run unit tests
+        run: pytest -v
+
+      - name: Download LibreHardwareMonitorLib.dll
+        run: python scripts/download_lhm.py
+
+      - name: Build SpotiFan.exe with PyInstaller
+        run: pyinstaller --clean --noconfirm spotifan.spec
+
+      - name: Verify SpotiFan.exe exists
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/SpotiFan.exe")) {
+            throw "dist/SpotiFan.exe was not generated!"
+          }
+          Get-Item "dist/SpotiFan.exe" | Select-Object Name, Length
+
+      - name: Upload SpotiFan.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotiFan-Windows-EXE
+          path: dist/SpotiFan.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SpotiFan ${{ github.ref_name }}
+          body: |
+            Tek dosya Windows calistirilabilir uygulamasi (`SpotiFan.exe`).
+            - `LibreHardwareMonitorLib.dll` icine gomuludur.
+            - Gercek laptop fan kontrolu icin cift tikladiginizda otomatik Yonetici (UAC) izni ister.
+            - Laptop CPU faniniz sadece LHM ile gorunmuyorsa NoteBook FanControl (NBFC) kurup model profilinizi secin.
+          files: dist/SpotiFan.exe

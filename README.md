@@ -21,14 +21,18 @@ Her ikisi de aynı anda çalışabilir (ör. CPU fanı NBFC üzerinden, GPU fan�
 
 ## Windows Kurulumu
 
-1. Depoyu indirin:
-   ```bat
-   git clone https://github.com/dokmenkaan-lab/spotifan.git
-   cd spotifan
-   ```
-2. **`run_windows.bat`** dosyasına sağ tıklayıp **"Yönetici olarak çalıştır"** (*Run as Administrator*) deyin.
-   - Bağımlılıkları ve `LibreHardwareMonitorLib.dll` dosyasını otomatik kurup arayüzü açar.
-3. Laptopunuzun CPU fanı sadece LHM ile görünmüyorsa **NoteBook FanControl (NBFC)** kurup kendi laptop model profilinizi seçin (`nbfc config --recommend` -> `nbfc config --apply "<profil>"`), ardından SpotiFan içinden **Tekrar Tara** butonuna basın.
+### Hazır `.exe` İndirme (Önerilen)
+1. [GitHub Releases](https://github.com/dokmenkaan-lab/spotifan/releases/latest) sayfasından **`SpotiFan.exe`** dosyasını indirin.
+2. Çift tıklayıp açın (gerçek fan kontrolü için otomatik olarak Yönetici / UAC izni ister; `LibreHardwareMonitorLib.dll` içine gömülüdür).
+3. Laptopunuzun CPU fanı sadece LHM ile görünmüyorsa **NoteBook FanControl (NBFC)** kurup model profilinizi seçin (`nbfc config --recommend` -> `nbfc config --apply "<profil>"`), ardından SpotiFan içinden **Tekrar Tara** butonuna basın.
+
+### Kaynak Koddan Çalıştırma veya Kendi `.exe`'nizi Derleme
+```bat
+git clone https://github.com/dokmenkaan-lab/spotifan.git
+cd spotifan
+```
+- Doğrudan çalıştırmak için: `run_windows.bat` -> Sağ tık -> **Yönetici olarak çalıştır**
+- Kendi `dist\SpotiFan.exe` dosyanızı derlemek için: `build_exe.bat`
 
 ## Testler
 

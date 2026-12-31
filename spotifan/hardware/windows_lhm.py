@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from spotifan.hardware.base import FanBackend, FanInfo, ThermalSnapshot
+from spotifan.hardware.lhm_downloader import resolve_lhm_dll_path
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ class WindowsLHMBackend(FanBackend):
                 "(Run as Administrator) ile acmalisiniz."
             )
 
-        resolved_dll = self.dll_path.resolve()
+        resolved_dll = resolve_lhm_dll_path(self.dll_path)
         if not resolved_dll.exists():
             raise FileNotFoundError(
                 f"LibreHardwareMonitorLib.dll bulunamadi: {resolved_dll}\n"
