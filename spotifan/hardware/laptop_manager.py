@@ -1,4 +1,4 @@
-"""Gercek laptop fan yoneticisi: NBFC (EC) + LibreHardwareMonitor (GPU/EC) birlesik arka ucu."""
+"""Gercek laptop fan yoneticisi: NBFC (EC) + LHM + NVML (GPU) + EC-kilitli Termal Surucu."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from spotifan.hardware.base import FanBackend, FanInfo, ThermalSnapshot
 from spotifan.hardware.linux_hwmon import LinuxHwmonBackend
 from spotifan.hardware.windows_lhm import WindowsLHMBackend
 from spotifan.hardware.windows_nbfc import WindowsNBFCBackend
+from spotifan.hardware.windows_nvml import WindowsNVMLBackend
+from spotifan.hardware.windows_thermal_load import ThermalLoadFanBackend
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +23,8 @@ class LaptopFanManager(FanBackend):
     Windows'ta sirasiyla:
       1. NoteBook FanControl (NBFC) — laptop Embedded Controller (EC) CPU/GPU fanlari
       2. LibreHardwareMonitorLib.dll — laptop GPU ve desteklenen anakart/EC fanlari + sicakliklar
-    Linux'ta:
-      - /sys/class/hwmon PWM kanallari
+      3. NVIDIA NVML (nvml.dll) — dogrudan NVIDIA GPU fan kontrolu + GPU sicakligi
+      4. (Opsiyonel / EC kilitliyse) ThermalLoadFanBackend — kontrollu CPU yukuyle gercek laptop fanini surer
     """
 
     backend_id = "laptop_hardware"
@@ -34,6 +36,11 @@ class LaptopFanManager(FanBackend):
         self._fan_owner: Dict[str, FanBackend] = {}
         self.active_sources: List[str] = []
         self.probe_errors: List[str] = []
+        self.thermal_fallback_enabled: bool = False
+
+    def enable_thermal_fallback(self, enabled: bool) -> None:
+        self.thermal_fallback_enabled = enabled
+        self.connect()
 
     def connect(self) -> None:
         self.close()
@@ -41,6 +48,8 @@ class LaptopFanManager(FanBackend):
         self._fan_owner = {}
         self.active_sources = []
         self.probe_errors = []
+
+        direct_fan_count = 0
 
         if sys.platform == "win32":
             # 1) NoteBook FanControl (EC)
@@ -51,6 +60,7 @@ class LaptopFanManager(FanBackend):
                 if nbfc_fans:
                     self._backends.append(nbfc)
                     self.active_sources.append(f"NBFC ({len(nbfc_fans)} fan)")
+                    direct_fan_count += len(nbfc_fans)
                     for f in nbfc_fans:
                         self._fan_owner[f.fan_id] = nbfc
             except Exception as exc:
@@ -64,12 +74,30 @@ class LaptopFanManager(FanBackend):
                 lhm_fans = lhm.list_fans()
                 if lhm_fans:
                     self.active_sources.append(f"LHM ({len(lhm_fans)} fan)")
+                    direct_fan_count += len(lhm_fans)
                     for f in lhm_fans:
                         self._fan_owner[f.fan_id] = lhm
                 else:
-                    self.active_sources.append("LHM (yalnizca sicaklik)")
+                    self.active_sources.append("LHM (sicaklik)")
             except Exception as exc:
                 self.probe_errors.append(f"LHM: {exc}")
+
+            # 3) NVIDIA NVML (nvml.dll - dogrudan GPU fan kontrolu)
+            nvml = WindowsNVMLBackend()
+            try:
+                nvml.connect()
+                nvml_fans = nvml.list_fans()
+                if nvml_fans:
+                    self._backends.append(nvml)
+                    self.active_sources.append(f"NVML ({len(nvml_fans)} fan)")
+                    direct_fan_count += len(nvml_fans)
+                    for f in nvml_fans:
+                        self._fan_owner[f.fan_id] = nvml
+                else:
+                    # Sicaklik okumasi icin yine de ekle
+                    self._backends.append(nvml)
+            except Exception as exc:
+                self.probe_errors.append(f"NVML: {exc}")
         elif sys.platform.startswith("linux"):
             hw = LinuxHwmonBackend()
             try:
@@ -78,6 +106,7 @@ class LaptopFanManager(FanBackend):
                 if hw_fans:
                     self._backends.append(hw)
                     self.active_sources.append(f"hwmon ({len(hw_fans)} fan)")
+                    direct_fan_count += len(hw_fans)
                     for f in hw_fans:
                         self._fan_owner[f.fan_id] = hw
                 else:
@@ -85,7 +114,16 @@ class LaptopFanManager(FanBackend):
             except Exception as exc:
                 self.probe_errors.append(f"hwmon: {exc}")
         else:
-            self.probe_errors.append(f"Bu platform ({sys.platform}) icin gercek fan arka ucu yok.")
+            self.probe_errors.append(f"Bu platform ({sys.platform}) icin dogrudan PWM arka ucu yok.")
+
+        # 4) Dogrudan PWM kilitliyse ve kullanici onayladiysa EC-kilitli gercek fan termal surucusu
+        if direct_fan_count == 0 and self.thermal_fallback_enabled:
+            thermal = ThermalLoadFanBackend()
+            thermal.connect()
+            self._backends.append(thermal)
+            self.active_sources.append("Termal/Yuk (EC Kilitli)")
+            for f in thermal.list_fans():
+                self._fan_owner[f.fan_id] = thermal
 
         if self.active_sources:
             self.display_name = " + ".join(self.active_sources)
@@ -116,6 +154,13 @@ class LaptopFanManager(FanBackend):
                 backend.restore_all_auto()
             except Exception as exc:
                 logger.warning("Otomatik moda donus hatasi (%s): %s", backend.backend_id, exc)
+
+    def on_thermal_override(self) -> None:
+        for backend in self._backends:
+            try:
+                backend.on_thermal_override()
+            except Exception as exc:
+                logger.warning("Termal koruma hatasi (%s): %s", backend.backend_id, exc)
 
     def read_thermals(self) -> ThermalSnapshot:
         cpu_temp: Optional[float] = None

@@ -119,6 +119,12 @@ class SpotiFanEngine:
             self.start_playing()
         return fans
 
+    def enable_thermal_fallback(self, enabled: bool = True) -> List[FanInfo]:
+        """EC kilitli laptoplarda kontrollu CPU yukuyle gercek fani surme modunu acar."""
+        if isinstance(self.backend, LaptopFanManager):
+            self.backend.thermal_fallback_enabled = enabled
+        return self.rescan_hardware()
+
     def _ensure_fan_configs(self, fans: List[FanInfo]) -> None:
         roles = ("melody", "bass", "treble")
         for idx, fan in enumerate(fans):
@@ -327,9 +333,9 @@ class SpotiFanEngine:
         blade_freqs: Dict[str, float] = {}
 
         if safety_status.override_active:
+            self.backend.on_thermal_override()
             for fan in fans:
-                self.backend.set_fan_pwm(fan.fan_id, 100.0)
-                targets_pwm[fan.fan_id] = 100.0
+                targets_pwm[fan.fan_id] = 0.0 if fan.fan_id == "laptop_thermal_fan" else 100.0
                 fcfg = self.config.get_fan_settings(fan.fan_id)
                 blade_freqs[fan.fan_id] = blade_pass_freq_hz(fan.current_rpm, fcfg.blade_count)
         else:

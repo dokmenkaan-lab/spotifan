@@ -15,6 +15,8 @@ hiddenimports = [
     "spotifan.gui.app",
     "spotifan.hardware.windows_lhm",
     "spotifan.hardware.windows_nbfc",
+    "spotifan.hardware.windows_nvml",
+    "spotifan.hardware.windows_thermal_load",
     "spotifan.hardware.laptop_manager",
     "spotifan.hardware.laptop_info",
     "spotifan.hardware.lhm_downloader",

@@ -62,6 +62,17 @@ class WindowsLHMBackend(FanBackend):
                 "Indirmek icin su komutu calistirin: python scripts/download_lhm.py"
             )
 
+        import os
+
+        dll_dir = str(resolved_dll.parent)
+        if dll_dir not in sys.path:
+            sys.path.insert(0, dll_dir)
+        if hasattr(os, "add_dll_directory"):
+            try:
+                os.add_dll_directory(dll_dir)
+            except OSError:
+                pass
+
         try:
             import clr  # type: ignore
         except ImportError as exc:

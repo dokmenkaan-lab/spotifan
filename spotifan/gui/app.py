@@ -618,10 +618,10 @@ class SpotiFanApp(tk.Tk):
         checks.extend(
             [
                 "",
-                "Laptoplarda fan hizi Embedded Controller (EC) uzerinden yonetilir.",
-                "1) Uygulamayi Yonetici olarak calistirin (run_windows.bat -> Sag tik -> Yonetici).",
-                "2) LHM DLL eksikse asagidan indirin.",
-                "3) Laptop CPU fani gorunmuyorsa NoteBook FanControl (NBFC) kurup model profilini secin.",
+                "Bu laptopta BIOS/EC dogrudan PWM yazimini engelliyor olabilir.",
+                "- Dogrudan EC kontrolu icin NoteBook FanControl (NBFC) kurup profil secebilirsiniz.",
+                "- Veya hemen asagidan 'EC Kilitli Laptop Modu'nu acarak kontrollu CPU yukuyle",
+                "  gercek laptop faninizi Spotify ritmine gore calistirabilirsiniz.",
             ]
         )
 
@@ -638,9 +638,19 @@ class SpotiFanApp(tk.Tk):
         btn_row = tk.Frame(frame, bg=BG_PANEL)
         btn_row.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 10))
 
+        ttk.Button(
+            btn_row,
+            text="EC Kilitli Laptop Modunu Ac (Gercek Fan)",
+            style="Primary.TButton",
+            command=self._enable_thermal_fallback,
+        ).pack(side="left", padx=(0, 8))
         self.dl_btn = ttk.Button(btn_row, text="LHM DLL Indir", command=self._download_lhm_async)
         self.dl_btn.pack(side="left", padx=(0, 8))
         ttk.Button(btn_row, text="Tekrar Tara", command=self._on_rescan).pack(side="left")
+
+    def _enable_thermal_fallback(self) -> None:
+        self.engine.enable_thermal_fallback(True)
+        self._rebuild_fan_rows([], None)
 
     def _download_lhm_async(self) -> None:
         if self._downloading_dll:

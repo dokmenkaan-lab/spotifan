@@ -57,6 +57,11 @@ class FanBackend(ABC):
     def read_thermals(self) -> ThermalSnapshot:
         """Anlik CPU/GPU sicakliklarini dondurur."""
 
+    def on_thermal_override(self) -> None:
+        """Asiri isinmada guvenlik aksiyonu: PWM fanlarda %100 sogutma uygular."""
+        for fan in self.list_fans():
+            self.set_fan_pwm(fan.fan_id, 100.0)
+
     def close(self) -> None:
         """Guvenli kapatma: once fanlari otomatiğe alir."""
         self.restore_all_auto()

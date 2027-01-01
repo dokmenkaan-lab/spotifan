@@ -76,7 +76,7 @@ def download_lhm_dll(target_dir: str | Path | None = None) -> Path:
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
         for member in zf.namelist():
             base = Path(member).name
-            if base in ("LibreHardwareMonitorLib.dll", "HidSharp.dll"):
+            if base.lower().endswith(".dll"):
                 (libs_dir / base).write_bytes(zf.read(member))
 
     if not target_dll.exists():

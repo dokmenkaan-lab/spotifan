@@ -103,3 +103,17 @@ def test_engine_thermal_override_forces_100_percent_on_laptop() -> None:
         assert stub.last_pwm["lhm:gpu0"] == 100.0
     finally:
         engine.shutdown()
+
+
+def test_thermal_load_backend_drops_load_on_thermal_override() -> None:
+    from spotifan.hardware.windows_thermal_load import ThermalLoadFanBackend
+
+    backend = ThermalLoadFanBackend()
+    backend.connect()
+    try:
+        backend.set_fan_pwm(backend.FAN_ID, 80.0)
+        assert backend.list_fans()[0].current_pwm > 50.0
+        backend.on_thermal_override()
+        assert backend.list_fans()[0].current_pwm == 0.0
+    finally:
+        backend.close()
